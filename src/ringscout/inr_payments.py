@@ -749,7 +749,6 @@ async def create_razorpay_upi_topup(
     expire_by = int(time.time()) + 3600  # 1 hour UPI checkout expiry
 
     payload: dict[str, Any] = {
-        "upi_link": True,
         "amount": int(pack["amount_paise"]),
         "currency": "INR",
         "accept_partial": False,
@@ -770,6 +769,11 @@ async def create_razorpay_upi_topup(
         "callback_url": f"{clean_base}/payments/inr/success?order_id={order_id}",
         "callback_method": "get",
     }
+    # Standard Razorpay INR Payment Links support UPI (GPay/PhonePe/Paytm/QR) + Cards + Netbanking
+    # in BOTH Test Mode and Live Mode. Only set `upi_link=True` in Live Mode when explicitly requested,
+    # because Razorpay rejects `upi_link=True` in Test Mode with BAD_REQUEST_ERROR.
+    if is_live and os.environ.get("RAZORPAY_UPI_ONLY_LINK", "").strip() == "1":
+        payload["upi_link"] = True
     customer_obj: dict[str, str] = {}
     if customer_name.strip():
         customer_obj["name"] = customer_name.strip()[:60]

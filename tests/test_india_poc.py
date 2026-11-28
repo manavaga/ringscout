@@ -2870,7 +2870,7 @@ def test_inr_upi_razorpay_credits_webhook_and_x402_micro_rail(
         assert topup["credits"] == 10
         assert topup["upi_payment_url"] == "https://rzp.io/i/TestUpi001"
         assert topup["api_key"].startswith("rk_test_")
-        assert captured_rzp_payloads[-1]["upi_link"] is True
+        assert "upi_link" not in captured_rzp_payloads[-1]  # Standard INR Payment Link works in Test Mode & Live Mode
         assert captured_rzp_payloads[-1]["currency"] == "INR"
         assert captured_rzp_payloads[-1]["amount"] == 1900
 
