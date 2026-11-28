@@ -70,6 +70,17 @@ ensure_secret_preserving_existing "ringscout-hmac-secret" "${RINGSCOUT_HMAC_SECR
 if [[ -n "${STRIPE_SECRET_KEY:-}" ]]; then
   upsert_secret "ringscout-stripe-secret-key" "${STRIPE_SECRET_KEY}"
 fi
+
+RAZORPAY_JSON="${HOME}/.config/ringscout/razorpay.json"
+if [[ -f "${RAZORPAY_JSON}" ]]; then
+  RZP_KID_FILE="$(python3 -c 'import json, pathlib; print(json.loads(pathlib.Path.home().joinpath(".config/ringscout/razorpay.json").read_text()).get("key_id",""))')"
+  RZP_KSEC_FILE="$(python3 -c 'import json, pathlib; print(json.loads(pathlib.Path.home().joinpath(".config/ringscout/razorpay.json").read_text()).get("key_secret",""))')"
+  RZP_WH_FILE="$(python3 -c 'import json, pathlib; print(json.loads(pathlib.Path.home().joinpath(".config/ringscout/razorpay.json").read_text()).get("webhook_secret",""))')"
+  RAZORPAY_KEY_ID="${RAZORPAY_KEY_ID:-${RZP_KID_FILE}}"
+  RAZORPAY_KEY_SECRET="${RAZORPAY_KEY_SECRET:-${RZP_KSEC_FILE}}"
+  RAZORPAY_WEBHOOK_SECRET="${RAZORPAY_WEBHOOK_SECRET:-${RZP_WH_FILE}}"
+fi
+
 if [[ -n "${RAZORPAY_KEY_ID:-}" ]]; then
   upsert_secret "ringscout-razorpay-key-id" "${RAZORPAY_KEY_ID}"
 fi
