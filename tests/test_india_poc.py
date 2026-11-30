@@ -3138,6 +3138,44 @@ def test_inr_upi_razorpay_credits_webhook_and_x402_micro_rail(
         home_html = client.get("/").text
         for required_href in ("/privacy", "/terms", "/refund-policy", "/contact"):
             assert f'href="{required_href}"' in home_html
+
+        # (h) Iteration 3 Agentic UX & Zero-Connection Auto-Refund verification
+        assert "agent_workflow" in topup
+        assert "reply 'Paid'" in topup["agent_workflow"]["step_1_show_user_only_link"]
+        assert "Came from ChatGPT, Claude, Gemini, or Cursor?" in cb_resp.text
+        assert "href=\"/?paid=1\"" in cb_resp.text
+
+        # Zero-shop discovery automatically refunds the deducted INR credit!
+        update_runtime_razorpay_config(key_id="rzp_test_RingScoutDemo123")
+        INR_CREDIT_LEDGER._accounts[khash]["credits_remaining"] = 5
+
+        async def empty_discover(req: DiscoverRequest) -> DiscoverResponse:
+            return DiscoverResponse(
+                query="nonexistent",
+                place_category=PlaceCategory.RESTAURANT,
+                city="Mumbai",
+                locality="Bandra West",
+                source="vertex_google_maps_grounding",
+                shops=[],
+            )
+
+        monkeypatch.setattr(a2a_gateway, "discover_indian_shops", empty_discover)
+        zero_shop_res = client.post(
+            "/api/v1/x402/scout",
+            headers={"X-RingScout-Key": api_key},
+            json={"place_category": "restaurant", "item_question": "Table tonight", "execution_mode": "swarm"},
+        )
+        assert zero_shop_res.status_code == 200
+        assert zero_shop_res.json()["settlement"]["credit_refunded"] is True
+        after_refund = client.get("/api/v1/inr/credits", headers={"X-RingScout-Key": api_key}).json()
+        assert after_refund["credits_remaining"] == 5
+        assert after_refund["ready_to_call"] is True
+
+        # Path traversal protection on Firestore doc_id
+        with pytest.raises(ValueError):
+            inr_payments._validate_firestore_doc_id("../ringscout_credit_keys/other")
+        with pytest.raises(ValueError):
+            inr_payments._validate_firestore_doc_id("abc?foo=bar")
     finally:
         INR_CREDIT_LEDGER.reset_for_tests()
         update_runtime_razorpay_config(key_id="", key_secret="", webhook_secret="")

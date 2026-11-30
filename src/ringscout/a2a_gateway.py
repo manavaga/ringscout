@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
@@ -116,6 +116,7 @@ class PaymentSettlement:
     ap2_mandate_id: str | None = None
     ap2_mandate_sha256: str | None = None
     sandbox: bool = False
+    api_key_raw: str | None = field(default=None, repr=False)  # Internal only (Zero-Connection auto-refund; never serialized)
 
 
 class BoundedTaskStore(OrderedDict[str, dict[str, Any]]):
@@ -575,6 +576,7 @@ async def verify_a2a_payment(
                 ap2_mandate_id=mandate.mandate_id if mandate else None,
                 ap2_mandate_sha256=mandate_digest,
                 sandbox=eff_api_key.startswith("rk_test_"),
+                api_key_raw=eff_api_key,
             ),
             "ok",
         )
@@ -1067,6 +1069,14 @@ async def execute_a2a_scout(
     )
     manager.register_discovered_shops(disc)
     if not disc.shops:
+        credit_refunded = False
+        if settlement.rail == "razorpay-inr-upi-credits" and settlement.api_key_raw:
+            try:
+                credit_refunded, _ = await INR_CREDIT_LEDGER.refund_credit(
+                    api_key=settlement.api_key_raw, amount_credits=1
+                )
+            except Exception as exc:
+                logger.warning("Zero-shop INR credit auto-refund failed: %s", exc)
         return {
             "status": "no_open_shops_found",
             "place_category": disc.place_category.value,
@@ -1078,6 +1088,7 @@ async def execute_a2a_scout(
                 "network": settlement.network,
                 "charged_usd": 0.0,
                 "refund_eligible": True,
+                "credit_refunded": credit_refunded,
                 "reason": "0 open +91 listings matched on Google Maps",
                 "ap2_mandate_id": settlement.ap2_mandate_id,
                 "ap2_mandate_sha256": settlement.ap2_mandate_sha256,
@@ -1224,6 +1235,14 @@ async def execute_a2a_scout(
         None,
     )
     effective_charge = settlement.charged_usd if connected_count > 0 else 0.0
+    credit_refunded = False
+    if connected_count == 0 and settlement.rail == "razorpay-inr-upi-credits" and settlement.api_key_raw:
+        try:
+            credit_refunded, _ = await INR_CREDIT_LEDGER.refund_credit(
+                api_key=settlement.api_key_raw, amount_credits=1
+            )
+        except Exception as exc:
+            logger.warning("Zero-connection INR credit auto-refund failed: %s", exc)
 
     return {
         "quest_id": quest.quest_id,
@@ -1241,6 +1260,7 @@ async def execute_a2a_scout(
             "stores_dialed": len(quest.shops),
             "stores_connected": connected_count,
             "refund_eligible": connected_count == 0,
+            "credit_refunded": credit_refunded,
             "ap2_mandate_id": settlement.ap2_mandate_id,
             "ap2_mandate_sha256": settlement.ap2_mandate_sha256,
             "sandbox": settlement.sandbox,
@@ -1950,6 +1970,11 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "RingScout prepaid API key (`rk_live_...` or `rk_test_...`).",
                 },
+                "order_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional `rs_inr_...` order_id from `buy_ringscout_inr_credits` to check payment confirmation status.",
+                },
             },
             "required": ["api_key"],
         },
@@ -2292,13 +2317,16 @@ async def handle_mcp_jsonrpc(
 
         if tool_name == "check_ringscout_credits":
             eff_key = str(args.get("api_key") or api_key_header or "").strip() or None
-            bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key)
+            eff_oid = str(args.get("order_id") or "").strip() or None
+            bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key, order_id=eff_oid)
             payload = (
                 {"found": True, **bal}
                 if bal
                 else {
                     "found": False,
                     "credits_remaining": 0,
+                    "payment_status": "not_found",
+                    "ready_to_call": False,
                     "packs": list(INR_CREDIT_PACKS.values()),
                     "topup_url": f"{clean_base}/api/v1/inr/topup",
                     "hint": "Call `buy_ringscout_inr_credits` to generate a ₹19 / ₹49 / ₹99 UPI payment link.",
