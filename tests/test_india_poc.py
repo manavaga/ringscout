@@ -3123,6 +3123,21 @@ def test_inr_upi_razorpay_credits_webhook_and_x402_micro_rail(
         assert "RAZORPAY_KEY_ID" in SECRET_NAME_MAP
         assert "RAZORPAY_KEY_SECRET" in SECRET_NAME_MAP
         assert "RAZORPAY_WEBHOOK_SECRET" in SECRET_NAME_MAP
+
+        # (g) Razorpay Website Verification pages & homepage footer links
+        ref_page = client.get("/refund-policy")
+        assert ref_page.status_code == 200
+        assert "5–7 business days" in ref_page.text
+        assert "Digital Service" in ref_page.text
+        contact_page = client.get("/contact")
+        assert contact_page.status_code == 200
+        assert "agarwalmanav91@gmail.com" in contact_page.text
+        terms_html = client.get("/terms", headers={"Accept": "text/html"})
+        assert terms_html.status_code == 200
+        assert "<html" in terms_html.text.lower()
+        home_html = client.get("/").text
+        for required_href in ("/privacy", "/terms", "/refund-policy", "/contact"):
+            assert f'href="{required_href}"' in home_html
     finally:
         INR_CREDIT_LEDGER.reset_for_tests()
         update_runtime_razorpay_config(key_id="", key_secret="", webhook_secret="")
