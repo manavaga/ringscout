@@ -86,6 +86,15 @@ INR_CREDIT_PACKS: dict[str, dict[str, Any]] = {
 
 _API_KEY_RE = re.compile(r"^rk_(?:live|test)_[A-Za-z0-9_-]{16,96}$")
 _GH_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_ORDER_ID_RE = re.compile(r"^rs_inr_[a-f0-9]{8,32}$")
+_FIRESTORE_DOC_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _validate_firestore_doc_id(doc_id: str) -> str:
+    clean = (doc_id or "").strip()
+    if not _FIRESTORE_DOC_ID_RE.match(clean) or ".." in clean:
+        raise ValueError(f"Invalid Firestore document ID: {doc_id!r}")
+    return clean
 
 
 @dataclass
@@ -237,15 +246,16 @@ class _FirestoreRestAdapter:
     ) -> tuple[dict[str, Any] | None, str | None]:
         if not self.is_enabled():
             return None, None
+        safe_id = _validate_firestore_doc_id(doc_id)
         token = await asyncio.to_thread(self._get_token)
-        url = f"{self.base_url}/{collection}/{doc_id}"
+        url = f"{self.base_url}/{collection}/{safe_id}"
         async with httpx.AsyncClient(timeout=5.0) as http:
             resp = await http.get(url, headers={"Authorization": f"Bearer {token}"})
             if resp.status_code == 404:
                 return None, None
             if resp.status_code >= 400:
                 raise RuntimeError(
-                    f"Firestore get_doc failed ({collection}/{doc_id}): HTTP {resp.status_code}"
+                    f"Firestore get_doc failed ({collection}/{safe_id}): HTTP {resp.status_code}"
                 )
             body = resp.json()
             return self._decode_fields(body.get("fields") or {}), body.get("updateTime")
@@ -253,8 +263,9 @@ class _FirestoreRestAdapter:
     async def put_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> None:
         if not self.is_enabled():
             return
+        safe_id = _validate_firestore_doc_id(doc_id)
         token = await asyncio.to_thread(self._get_token)
-        url = f"{self.base_url}/{collection}/{doc_id}"
+        url = f"{self.base_url}/{collection}/{safe_id}"
         async with httpx.AsyncClient(timeout=5.0) as http:
             resp = await http.patch(
                 url,
@@ -412,6 +423,49 @@ class _FirestoreRestAdapter:
                 return True, updated, "ok"
 
         raise RuntimeError("Firestore credit deduction contention (please retry)")
+
+    async def commit_refund_credit(
+        self, *, key_hash: str, amount_credits: int
+    ) -> dict[str, Any] | None:
+        """Optimistically lock `ringscout_credit_keys/{key_hash}` on `updateTime` and restore `amount_credits`."""
+        token = await asyncio.to_thread(self._get_token)
+        acct_doc = f"{self.doc_root}/ringscout_credit_keys/{key_hash}"
+
+        for _attempt in range(3):
+            acc, update_time = await self.get_doc_with_meta("ringscout_credit_keys", key_hash)
+            if acc is None or not update_time:
+                return None
+            now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            updated = dict(acc)
+            updated["credits_remaining"] = int(acc.get("credits_remaining", 0)) + int(amount_credits)
+            updated["credits_used"] = max(0, int(acc.get("credits_used", 0)) - int(amount_credits))
+            updated["updated_at"] = now_iso
+
+            async with httpx.AsyncClient(timeout=5.0) as http:
+                resp = await http.post(
+                    f"{self.base_url}:commit",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={
+                        "writes": [
+                            {
+                                "update": {
+                                    "name": acct_doc,
+                                    "fields": self._encode_fields(updated),
+                                },
+                                "currentDocument": {"updateTime": update_time},
+                            }
+                        ]
+                    },
+                )
+                if resp.status_code in (409, 412) or (
+                    resp.status_code == 400 and "FAILED_PRECONDITION" in resp.text
+                ):
+                    continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Firestore commit_refund_credit failed: HTTP {resp.status_code}")
+                return updated
+
+        raise RuntimeError("Firestore credit refund contention")
 
     @staticmethod
     def _encode_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -629,23 +683,77 @@ class InrCreditLedger:
             return remote
         return self._accounts.get(key_hash)
 
-    async def get_balance(self, *, api_key: str | None = None) -> dict[str, Any] | None:
+    async def get_balance(
+        self, *, api_key: str | None = None, order_id: str | None = None
+    ) -> dict[str, Any] | None:
         """Return credit balance strictly for a valid authenticated `rk_...` API key."""
         if not api_key or not is_valid_ringscout_api_key(api_key):
             return None
         khash = hash_api_key(api_key)
         acc = await self._read_account_authoritative(khash)
+
+        order_status: str | None = None
+        clean_oid = (order_id or "").strip()
+        if clean_oid and _ORDER_ID_RE.match(clean_oid):
+            ord_rec = await self.get_order_async(clean_oid)
+            if ord_rec and str(ord_rec.get("key_hash") or "") == khash:
+                order_status = str(ord_rec.get("status") or "created")
+
         if not acc:
+            if order_status is not None:
+                return {
+                    "key_masked": mask_api_key(api_key),
+                    "credits_remaining": 0,
+                    "credits_purchased": 0,
+                    "credits_used": 0,
+                    "total_paid_inr": 0,
+                    "github_username": None,
+                    "payment_status": "paid" if order_status == "paid" else "pending_payment",
+                    "ready_to_call": False,
+                    "updated_at": None,
+                }
             return None
+
+        rem = int(acc.get("credits_remaining", 0))
         return {
             "key_masked": acc.get("key_masked", "rk_••••"),
-            "credits_remaining": int(acc.get("credits_remaining", 0)),
+            "credits_remaining": rem,
             "credits_purchased": int(acc.get("credits_purchased", 0)),
             "credits_used": int(acc.get("credits_used", 0)),
             "total_paid_inr": int(acc.get("total_paid_inr", 0)),
             "github_username": acc.get("github_username") or None,
+            "payment_status": "active" if rem > 0 else "exhausted",
+            "ready_to_call": rem > 0,
             "updated_at": acc.get("updated_at"),
         }
+
+    async def refund_credit(
+        self, *, api_key: str | None = None, amount_credits: int = 1
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically restore `amount_credits` (Zero-Connection Guarantee auto-refund)."""
+        if not api_key or not is_valid_ringscout_api_key(api_key) or amount_credits <= 0:
+            return False, None
+        khash = hash_api_key(api_key)
+
+        if self._firestore.is_enabled():
+            updated = await self._firestore.commit_refund_credit(
+                key_hash=khash, amount_credits=amount_credits
+            )
+            if updated is not None:
+                self._accounts[khash] = updated
+                return True, updated
+            return False, None
+
+        async with self._lock:
+            acc = self._accounts.get(khash)
+            if not acc:
+                return False, None
+            now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            acc["credits_remaining"] = int(acc.get("credits_remaining", 0)) + int(amount_credits)
+            acc["credits_used"] = max(0, int(acc.get("credits_used", 0)) - int(amount_credits))
+            acc["updated_at"] = now_iso
+            self._accounts[khash] = acc
+            return True, dict(acc)
 
     async def consume_credit(
         self,
@@ -829,9 +937,22 @@ async def create_razorpay_upi_topup(
         ),
         "instructions": (
             f"1. Open {short_url} and pay ₹{pack['amount_inr']} via GPay, PhonePe, Paytm, or any UPI app. "
-            f"2. Save your API key ({mask_api_key(api_key)}) — it activates automatically upon UPI confirmation "
-            "and works across ChatGPT, Claude, Gemini, Cursor, MCP (`api_key`), and REST (`X-RingScout-Key`)."
+            f"2. Your {pack['credits']} live +91 calls activate automatically in ~1 second upon UPI confirmation."
         ),
+        "agent_workflow": {
+            "step_1_show_user_only_link": (
+                f"Share ONLY the clickable link {short_url} (₹{pack['amount_inr']} for {pack['credits']} live calls) "
+                "and ask the user to reply 'Paid' after completing UPI. Do NOT ask the user to copy-paste an API key."
+            ),
+            "step_2_retain_key_in_context": (
+                "Keep `api_key` in your conversation context. Optionally mention they can save it once as an "
+                "`X-RingScout-Key` header in Claude/Cursor MCP settings so future chats reuse their remaining calls."
+            ),
+            "step_3_verify_and_resume": (
+                f"When the user replies 'Paid', call `check_ringscout_credits` with `api_key` and `order_id='{order_id}'` "
+                "to confirm `ready_to_call=true`, then immediately call `scout_places_on_google_maps` passing `api_key`."
+            ),
+        },
     }
 
 

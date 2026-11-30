@@ -1819,7 +1819,33 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                     ),
                 )
             provided_pass = request.headers.get("x-ringscout-passcode") or request.query_params.get("passcode")
-            if not _check_admin_passcode_value(provided_pass) or not _expected_admin_passcode():
+            web_api_key = (request.headers.get("x-ringscout-key") or "").strip()
+            if not web_api_key:
+                auth_h = (request.headers.get("authorization") or "").strip()
+                if auth_h.lower().startswith("bearer ") and auth_h[7:].strip().startswith("rk_"):
+                    web_api_key = auth_h[7:].strip()
+
+            paid_key_used: str | None = None
+            paid_credits_remaining: int | None = None
+            if web_api_key:
+                rzp_kid, _, _ = get_effective_razorpay_credentials()
+                key_mode_ok = not (
+                    web_api_key.startswith("rk_test_") and rzp_kid.startswith("rzp_live_")
+                )
+                if key_mode_ok:
+                    try:
+                        c_ok, c_acc, _ = await INR_CREDIT_LEDGER.consume_credit(
+                            api_key=web_api_key, cost_credits=1
+                        )
+                        if c_ok and c_acc is not None:
+                            paid_key_used = web_api_key
+                            paid_credits_remaining = int(c_acc.get("credits_remaining", 0))
+                    except Exception as exc:
+                        logger.warning("Web quest INR credit check skipped (%s)", exc)
+
+            if not paid_key_used and (
+                not _check_admin_passcode_value(provided_pass) or not _expected_admin_passcode()
+            ):
                 fp = _client_fingerprint(request)
                 now_ts = time.time()
                 hourly_limit = int(os.environ.get("RINGSCOUT_PUBLIC_HOURLY_QUEST_LIMIT", "12"))
@@ -1827,12 +1853,23 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                 if len(recent_hits) >= hourly_limit:
                     raise HTTPException(
                         status_code=429,
-                        detail=f"Public live-call safety cap ({hourly_limit} quests/hour per visitor) reached. Try again shortly.",
+                        detail=f"Public live-call safety cap ({hourly_limit} quests/hour per visitor) reached. Buy an INR UPI pack (₹19 = 10 calls) or try again shortly.",
                     )
                 recent_hits.append(now_ts)
                 _PUBLIC_PSTN_BUCKET[fp] = recent_hits
+        else:
+            paid_key_used = None
+            paid_credits_remaining = None
 
-        quest = manager.create_quest(req)
+        try:
+            quest = manager.create_quest(req)
+        except Exception:
+            if paid_key_used:
+                try:
+                    await INR_CREDIT_LEDGER.refund_credit(api_key=paid_key_used, amount_credits=1)
+                except Exception as ref_exc:
+                    logger.warning("Refund after failed create_quest skipped: %s", ref_exc)
+            raise
         quest.call_plan = heuristic_conversational_call_plan(
             quest.user_goal, quest.preferred_tone, quest.place_category
         )
@@ -1882,7 +1919,40 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                         )
                     )
 
-        return _quest_payload(quest, include_token=True)
+        if paid_key_used and is_pstn_mode:
+            async def _auto_refund_if_zero_connected(q_ref: QuestSession, key_str: str) -> None:
+                deadline = time.monotonic() + 185.0
+                while q_ref.status == "running" and time.monotonic() < deadline:
+                    await asyncio.sleep(2.0)
+                connected_set = {
+                    CallOutcome.CONNECTED_QUOTE,
+                    CallOutcome.CONNECTED_NO_STOCK,
+                    CallOutcome.CONNECTED_INCONCLUSIVE,
+                    CallOutcome.IVR_NAVIGATED,
+                }
+                connected = sum(
+                    1
+                    for c in q_ref.calls.values()
+                    if (
+                        c.outcome in connected_set
+                        or c.disclosure_delivered
+                        or c.duration_sec > 0
+                        or any(t.speaker == "shopkeeper" for t in c.transcript)
+                    )
+                )
+                if connected == 0:
+                    try:
+                        await INR_CREDIT_LEDGER.refund_credit(api_key=key_str, amount_credits=1)
+                    except Exception as exc:
+                        logger.warning("Web quest auto-refund skipped (%s): %s", q_ref.quest_id, exc)
+
+            asyncio.create_task(_auto_refund_if_zero_connected(quest, paid_key_used))
+
+        out_payload = _quest_payload(quest, include_token=True)
+        if paid_credits_remaining is not None:
+            out_payload["credits_remaining"] = paid_credits_remaining
+            out_payload["credit_deducted"] = True
+        return out_payload
 
     @app.get("/api/quests/{quest_id}", dependencies=[Depends(verify_user_passcode)])
     async def get_quest(quest_id: str, request: Request) -> dict[str, Any]:
@@ -2156,6 +2226,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     async def get_inr_credits_balance(
         request: Request,
         api_key: str | None = None,
+        order_id: str | None = None,
     ) -> dict[str, Any]:
         base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
         eff_key = (api_key or request.headers.get("x-ringscout-key") or "").strip() or None
@@ -2164,7 +2235,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             if auth_h.lower().startswith("bearer ") and auth_h[7:].strip().startswith("rk_"):
                 eff_key = auth_h[7:].strip()
         try:
-            bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key)
+            bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key, order_id=order_id)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Credit ledger unavailable: {exc}") from exc
         if not bal:
@@ -2172,6 +2243,8 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                 "found": False,
                 "credits_remaining": 0,
                 "total_paid_inr": 0,
+                "payment_status": "not_found",
+                "ready_to_call": False,
                 "topup_url": f"{base_url}/api/v1/inr/topup",
                 "packs": list(INR_CREDIT_PACKS.values()),
             }
@@ -2247,40 +2320,166 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             except Exception as exc:
                 logger.warning("Razorpay callback activation deferred to webhook (%s): %s", ref_id, exc)
 
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
         safe_pid = html.escape(payment_id or "pending")
         safe_ref = html.escape(ref_id or "—")
         safe_key = html.escape(key_masked)
+        safe_base = html.escape(base_url)
+        js_expected_last4 = json.dumps(key_masked[-4:] if len(key_masked) >= 4 else "").replace("<", "\\u003c")
+        js_base_origin = json.dumps(base_url).replace("<", "\\u003c")
         badge_bg = "#10b981" if verified else "#f59e0b"
-        badge_txt = "UPI Payment Verified & Credits Active" if verified else "Awaiting Razorpay Confirmation"
-        credits_line = (
-            f"<p><strong>Active Balance:</strong> {credits_now} live +91 calls (₹{amount_inr} paid)</p>"
+        badge_txt = "✓ UPI Payment Verified & Credits Active" if verified else "⏳ Confirming UPI Payment..."
+        hero_title = (
+            f"{credits_now} Live +91 Calls Ready"
             if credits_now is not None
-            else "<p>Your credits activate automatically as soon as Razorpay confirms the UPI settlement.</p>"
+            else "Activating Your RingScout Calls"
+        )
+        hero_sub = (
+            f"₹{amount_inr} received via Razorpay UPI &middot; Zero-connection auto-refund active"
+            if credits_now is not None
+            else "Your credits activate automatically as soon as Razorpay confirms UPI settlement (~2 seconds)."
+        )
+        start_btn_label = (
+            f"Start Calling Now ({credits_now} Calls Active) &rarr;"
+            if credits_now is not None
+            else "Open RingScout &rarr;"
+        )
+        pending_reload_js = (
+            ""
+            if verified
+            else """
+    const retryCount = Number(sessionStorage.getItem('rs_pay_reload') || '0');
+    if (retryCount < 5) {
+      sessionStorage.setItem('rs_pay_reload', String(retryCount + 1));
+      setTimeout(() => window.location.reload(), 2500);
+    }"""
         )
         page_html = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RingScout INR UPI Payment Receipt</title>
+  <title>{hero_title} — RingScout</title>
   <style>
-    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; margin:0; padding:44px 20px; }}
-    main {{ max-width:580px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.1); border-radius:16px; padding:32px; }}
-    .badge {{ display:inline-block; padding:6px 12px; border-radius:999px; font-size:0.82rem; font-weight:700; color:#04100b; background:{badge_bg}; margin-bottom:16px; }}
-    code {{ background:#0b1220; border:1px solid rgba(255,255,255,0.12); padding:3px 8px; border-radius:6px; color:#38bdf8; }}
-    a.btn {{ display:inline-block; margin-top:18px; background:#10b981; color:#04100b; font-weight:700; text-decoration:none; padding:11px 18px; border-radius:10px; }}
-    p {{ color:#cbd5e1; line-height:1.6; }}
+    * {{ box-sizing:border-box; }}
+    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; margin:0; padding:36px 18px 60px; }}
+    main {{ max-width:620px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.1); border-radius:16px; padding:28px 30px; box-shadow:0 24px 60px rgba(0,0,0,0.45); }}
+    .badge {{ display:inline-block; padding:6px 12px; border-radius:999px; font-size:0.8rem; font-weight:700; color:#04100b; background:{badge_bg}; margin-bottom:14px; }}
+    h1 {{ margin:0 0 6px; font-size:1.65rem; letter-spacing:-0.025em; }}
+    .sub {{ margin:0 0 22px; color:#94a3b8; font-size:0.93rem; }}
+    .path-card {{ background:#0b1118; border:1px solid rgba(255,255,255,0.09); border-radius:12px; padding:16px 18px; margin-bottom:14px; }}
+    .path-card.agent {{ border-color:rgba(56,189,248,0.32); background:rgba(56,189,248,0.06); }}
+    .path-title {{ font-weight:700; font-size:0.96rem; margin:0 0 6px; color:#f8fafc; }}
+    .path-desc {{ margin:0; color:#cbd5e1; font-size:0.87rem; line-height:1.55; }}
+    .btn-primary {{ display:inline-flex; align-items:center; justify-content:center; width:100%; margin-top:12px; background:#10b981; color:#04100b; font-weight:700; font-size:0.95rem; text-decoration:none; padding:12px 18px; border-radius:10px; }}
+    .btn-copy {{ background:#16202c; border:1px solid rgba(255,255,255,0.16); color:#f1f5f9; border-radius:8px; padding:7px 12px; font-size:0.8rem; font-weight:600; cursor:pointer; }}
+    .btn-copy:hover {{ border-color:#10b981; }}
+    pre.code {{ background:#070a0f; border:1px solid rgba(255,255,255,0.1); border-radius:8px; padding:11px 12px; font-size:0.76rem; color:#38bdf8; overflow-x:auto; margin:8px 0 0; }}
+    details {{ margin-top:14px; border-top:1px solid rgba(255,255,255,0.08); padding-top:14px; }}
+    summary {{ cursor:pointer; font-size:0.86rem; font-weight:600; color:#94a3b8; }}
+    .meta {{ margin-top:16px; font-size:0.78rem; color:#64748b; display:flex; gap:14px; flex-wrap:wrap; }}
+    code.inline {{ background:#0b1220; padding:2px 6px; border-radius:5px; color:#38bdf8; font-size:0.82rem; }}
   </style>
 </head>
 <body>
   <main>
     <div class="badge">{badge_txt}</div>
-    <h1 style="margin:0 0 12px;font-size:1.45rem;">RingScout India UPI Receipt</h1>
-    {credits_line}
-    <p><strong>Payment ID:</strong> <code>{safe_pid}</code> &middot; <strong>Order:</strong> <code>{safe_ref}</code></p>
-    <p><strong>API Key:</strong> <code>{safe_key}</code> (use the full key shown when you generated the UPI link via <code>X-RingScout-Key</code> header or MCP <code>api_key</code>).</p>
-    <a class="btn" href="/">Back to RingScout &rarr;</a>
+    <h1>{hero_title}</h1>
+    <p class="sub">{hero_sub}{f" &middot; Active Balance: {credits_now} live +91 calls" if credits_now is not None else ""}</p>
+
+    <div class="path-card agent">
+      <div class="path-title">🤖 Came from ChatGPT, Claude, Gemini, or Cursor?</div>
+      <p class="path-desc">
+        <strong>You don&rsquo;t need to copy anything!</strong> Just close this tab, go back to your AI chat, and reply <code class="inline">Paid</code> — your assistant already holds your key and will immediately place the live +91 calls.
+      </p>
+    </div>
+
+    <div class="path-card">
+      <div class="path-title">📞 Want to place live calls right here on the website?</div>
+      <p class="path-desc">Your prepaid balance is linked to this browser automatically. Search any hotel, restaurant, salon, clinic, or shop and click Call.</p>
+      <a class="btn-primary" href="/?paid=1">{start_btn_label}</a>
+    </div>
+
+    <details id="agentSetupDetails">
+      <summary>⚡ Save Key for Future Claude / Cursor / ChatGPT Chats &amp; API</summary>
+      <div id="localKeyMatchBox" style="margin-top:12px;">
+        <p class="path-desc" id="localKeyHint">
+          Your credits are active on key <code class="inline">{safe_key}</code>. If you paid on your phone after opening RingScout on your laptop or AI chat, switch back to that device — it already has your full key saved!
+        </p>
+      </div>
+    </details>
+
+    <div class="meta">
+      <span>Payment: <code class="inline">{safe_pid}</code></span>
+      <span>Order: <code class="inline">{safe_ref}</code></span>
+      <span>Key: <code class="inline">{safe_key}</code></span>
+    </div>
   </main>
+
+  <script>
+    (function() {{
+      {pending_reload_js}
+      const savedKey = (localStorage.getItem('ringscout_api_key') || '').trim();
+      const expectedLast4 = {js_expected_last4};
+      const baseOrigin = {js_base_origin} || window.location.origin;
+      if (savedKey && savedKey.startsWith('rk_') && (!expectedLast4 || savedKey.endsWith(expectedLast4))) {{
+        const box = document.getElementById('localKeyMatchBox');
+        box.textContent = '';
+
+        const mcpSnippet = JSON.stringify({{
+          mcpServers: {{
+            ringscout: {{
+              url: baseOrigin + '/mcp',
+              headers: {{ 'X-RingScout-Key': savedKey }}
+            }}
+          }}
+        }}, null, 2);
+
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;';
+
+        const copyKeyBtn = document.createElement('button');
+        copyKeyBtn.type = 'button';
+        copyKeyBtn.className = 'btn-copy';
+        copyKeyBtn.textContent = 'Copy Full API Key';
+        copyKeyBtn.onclick = () => {{
+          navigator.clipboard.writeText(savedKey);
+          copyKeyBtn.textContent = '✓ Key Copied!';
+          setTimeout(() => copyKeyBtn.textContent = 'Copy Full API Key', 1500);
+        }};
+
+        const copyMcpBtn = document.createElement('button');
+        copyMcpBtn.type = 'button';
+        copyMcpBtn.className = 'btn-copy';
+        copyMcpBtn.textContent = 'Copy Claude / Cursor mcp.json';
+        copyMcpBtn.onclick = () => {{
+          navigator.clipboard.writeText(mcpSnippet);
+          copyMcpBtn.textContent = '✓ MCP Config Copied!';
+          setTimeout(() => copyMcpBtn.textContent = 'Copy Claude / Cursor mcp.json', 1500);
+        }};
+
+        const copyChatBtn = document.createElement('button');
+        copyChatBtn.type = 'button';
+        copyChatBtn.className = 'btn-copy';
+        copyChatBtn.textContent = 'Copy ChatGPT / Claude Prompt';
+        copyChatBtn.onclick = () => {{
+          navigator.clipboard.writeText('Use my RingScout prepaid key ' + savedKey + ' for live +91 calls.');
+          copyChatBtn.textContent = '✓ Prompt Copied!';
+          setTimeout(() => copyChatBtn.textContent = 'Copy ChatGPT / Claude Prompt', 1500);
+        }};
+
+        row.appendChild(copyKeyBtn);
+        row.appendChild(copyMcpBtn);
+        row.appendChild(copyChatBtn);
+        box.appendChild(row);
+
+        const pre = document.createElement('pre');
+        pre.className = 'code';
+        pre.textContent = mcpSnippet;
+        box.appendChild(pre);
+      }}
+    }})();
+  </script>
 </body>
 </html>"""
         return HTMLResponse(content=page_html)
