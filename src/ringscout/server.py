@@ -1144,11 +1144,155 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
         return HTMLResponse(content=html)
 
     @app.get("/terms", include_in_schema=False)
-    async def terms_redirect() -> PlainTextResponse:
+    async def terms_page(request: Request) -> Response:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
         terms_path = Path(__file__).resolve().parents[2] / "TERMS.md"
-        if terms_path.is_file():
-            return PlainTextResponse(content=terms_path.read_text(encoding="utf-8"))
-        return PlainTextResponse(content="See https://github.com/manavaga/ringscout/blob/main/TERMS.md")
+        raw_terms = (
+            terms_path.read_text(encoding="utf-8")
+            if terms_path.is_file()
+            else "RingScout Terms of Use — Governing Law: India. See https://github.com/manavaga/ringscout/blob/main/TERMS.md"
+        )
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/html" in accept:
+            safe_body = html.escape(raw_terms)
+            page_html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Terms &amp; Conditions — RingScout</title>
+  <link rel="canonical" href="{base_url}/terms" />
+  <style>
+    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; line-height:1.65; margin:0; padding:44px 20px; }}
+    main {{ max-width:780px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:32px; }}
+    pre {{ white-space:pre-wrap; font-family:inherit; color:#cbd5e1; font-size:0.94rem; margin:0; }}
+    a {{ color:#10b981; }}
+    nav {{ margin-top:24px; padding-top:16px; border-top:1px solid rgba(255,255,255,0.09); font-size:0.86rem; display:flex; gap:14px; flex-wrap:wrap; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1 style="margin-top:0;font-size:1.55rem;">RingScout Terms &amp; Conditions</h1>
+    <pre>{safe_body}</pre>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/refund-policy">Refund &amp; Cancellation Policy</a>
+      <a href="/contact">Contact Us</a>
+    </nav>
+  </main>
+</body>
+</html>"""
+            return HTMLResponse(content=page_html)
+        return PlainTextResponse(content=raw_terms)
+
+    @app.get("/refund-policy", include_in_schema=False)
+    async def refund_policy_page(request: Request) -> HTMLResponse:
+        """Public Cancellation, Refund & Digital Delivery Policy for Razorpay INR UPI payments."""
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        page_html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cancellation, Refund &amp; Delivery Policy — RingScout</title>
+  <link rel="canonical" href="{base_url}/refund-policy" />
+  <style>
+    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; line-height:1.65; margin:0; padding:44px 20px; }}
+    main {{ max-width:760px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:32px; }}
+    h1 {{ margin-top:0; font-size:1.55rem; }}
+    h2 {{ font-size:1.06rem; color:#38bdf8; margin-top:22px; }}
+    a {{ color:#10b981; }}
+    p, li {{ color:#cbd5e1; font-size:0.95rem; }}
+    nav {{ margin-top:24px; padding-top:16px; border-top:1px solid rgba(255,255,255,0.09); font-size:0.86rem; display:flex; gap:14px; flex-wrap:wrap; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Cancellation, Refund &amp; Digital Delivery Policy</h1>
+    <p><strong>Merchant / Operator:</strong> Manav Agarwal (RingScout) &middot; <strong>Governing Law:</strong> India &middot; <strong>Last Updated:</strong> November 30, 2026</p>
+
+    <h2>1. Digital Service Delivery (No Physical Shipping)</h2>
+    <p>RingScout is a 100% digital software and AI voice-scouting service. Prepaid INR call credit packs (₹19 for 10 calls, ₹49 for 30 calls, ₹99 for 75 calls, ₹499 for 400 calls) are delivered electronically and activated automatically on your RingScout API key immediately upon UPI / payment confirmation via Razorpay. No physical goods are shipped.</p>
+
+    <h2>2. Cancellation Policy</h2>
+    <p>Prepaid call packs are one-time top-ups with no auto-recurring subscription or hidden renewal charges. You may request cancellation and a full refund of any completely unused prepaid pack within <strong>7 calendar days</strong> of purchase by emailing <a href="mailto:agarwalmanav91@gmail.com">agarwalmanav91@gmail.com</a> with your Razorpay Payment ID or Order ID.</p>
+
+    <h2>3. Refund Policy &amp; Service Guarantee</h2>
+    <ul>
+      <li><strong>Duplicate or Failed Activation:</strong> If your UPI or card payment was debited but credits were not added to your API key, we will either credit your account immediately or issue a 100% refund.</li>
+      <li><strong>Zero-Connection Guarantee:</strong> If a paid scouting call fails due to a verified RingScout platform or carrier outage where zero target businesses connect, we will restore the call credit or refund the proportional pack value.</li>
+      <li><strong>Unused Packs:</strong> Completely unused packs requested within 7 days of purchase are eligible for a 100% refund.</li>
+    </ul>
+
+    <h2>4. Refund Processing Timeline</h2>
+    <p>Approved refunds are initiated within 2 business days via Razorpay and credited back to the original payment source (UPI / bank account / card) within <strong>5–7 business days</strong>, subject to your bank's standard settlement cycle.</p>
+
+    <h2>5. Billing Support</h2>
+    <p>For cancellations, billing issues, or refund requests, contact <strong>agarwalmanav91@gmail.com</strong> with your Order ID (`rs_inr_...`) or Razorpay Payment ID (`pay_...`).</p>
+
+    <nav>
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms &amp; Conditions</a>
+      <a href="/contact">Contact Us</a>
+    </nav>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(content=page_html)
+
+    @app.get("/contact", include_in_schema=False)
+    async def contact_us_page(request: Request) -> HTMLResponse:
+        """Public Merchant Contact & Support Details for RingScout."""
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        page_html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Contact Us — RingScout</title>
+  <link rel="canonical" href="{base_url}/contact" />
+  <style>
+    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; line-height:1.65; margin:0; padding:44px 20px; }}
+    main {{ max-width:760px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:32px; }}
+    h1 {{ margin-top:0; font-size:1.55rem; }}
+    h2 {{ font-size:1.06rem; color:#38bdf8; margin-top:22px; }}
+    a {{ color:#10b981; }}
+    p, li {{ color:#cbd5e1; font-size:0.95rem; }}
+    .info-card {{ background:#0b1220; border:1px solid rgba(255,255,255,0.1); border-radius:10px; padding:16px 20px; margin:16px 0; }}
+    nav {{ margin-top:24px; padding-top:16px; border-top:1px solid rgba(255,255,255,0.09); font-size:0.86rem; display:flex; gap:14px; flex-wrap:wrap; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Contact Us — RingScout</h1>
+    <p>Questions about live voice scouting, prepaid INR UPI call credits, refunds, privacy, or MCP/A2A integration? Reach out anytime.</p>
+    <div class="info-card">
+      <p style="margin:6px 0;"><strong>Merchant / Legal Name:</strong> Manav Agarwal (RingScout)</p>
+      <p style="margin:6px 0;"><strong>Support &amp; Billing Email:</strong> <a href="mailto:agarwalmanav91@gmail.com">agarwalmanav91@gmail.com</a></p>
+      <p style="margin:6px 0;"><strong>Operating Location:</strong> Bengaluru, Karnataka, India</p>
+      <p style="margin:6px 0;"><strong>Support Hours:</strong> Monday – Saturday, 10:00 AM – 7:00 PM IST (response within 24 business hours)</p>
+      <p style="margin:6px 0;"><strong>Website:</strong> <a href="{base_url}/">{base_url}/</a></p>
+      <p style="margin:6px 0;"><strong>Technical Issues / Open Source:</strong> <a href="https://github.com/manavaga/ringscout/issues" target="_blank" rel="noopener">github.com/manavaga/ringscout/issues</a></p>
+    </div>
+    <h2>Prepaid INR Call Pack Pricing</h2>
+    <ul>
+      <li><strong>Starter Pack:</strong> ₹19 — 10 live +91 voice checks (₹1.90/call)</li>
+      <li><strong>Pro Pack:</strong> ₹49 — 30 live +91 voice checks (₹1.63/call)</li>
+      <li><strong>Power Pack:</strong> ₹99 — 75 live +91 voice checks (₹1.32/call)</li>
+      <li><strong>Agent Builder Pack:</strong> ₹499 — 400 live +91 voice checks (₹1.25/call)</li>
+    </ul>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms &amp; Conditions</a>
+      <a href="/refund-policy">Refund &amp; Cancellation Policy</a>
+    </nav>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(content=page_html)
 
     @app.get("/sitemap.xml", include_in_schema=False)
     async def sitemap_xml(request: Request) -> Response:
@@ -1158,6 +1302,9 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             f"{base_url}/developers",
             f"{base_url}/dashboard",
             f"{base_url}/privacy",
+            f"{base_url}/terms",
+            f"{base_url}/refund-policy",
+            f"{base_url}/contact",
             f"{base_url}/llms.txt",
             f"{base_url}/llms-full.txt",
             f"{base_url}/.well-known/ai-catalog.json",
