@@ -37,7 +37,10 @@ SECRETS_MOUNT="VOBIZ_AUTH_ID=ringscout-vobiz-auth-id:latest,VOBIZ_AUTH_TOKEN=rin
 for pair in \
   "RAZORPAY_KEY_ID:ringscout-razorpay-key-id" \
   "RAZORPAY_KEY_SECRET:ringscout-razorpay-key-secret" \
-  "RAZORPAY_WEBHOOK_SECRET:ringscout-razorpay-webhook-secret"; do
+  "RAZORPAY_WEBHOOK_SECRET:ringscout-razorpay-webhook-secret" \
+  "GOOGLE_OAUTH_CLIENT_ID:ringscout-google-oauth-client-id" \
+  "GOOGLE_OAUTH_CLIENT_SECRET:ringscout-google-oauth-client-secret" \
+  "RESEND_API_KEY:ringscout-resend-api-key"; do
   env_k="${pair%%:*}"
   sec_n="${pair##*:}"
   enabled_ver="$(gcloud secrets versions list "${sec_n}" --project="${PROJECT_ID}" --filter='state=ENABLED' --limit=1 --format='value(name)' 2>/dev/null || true)"

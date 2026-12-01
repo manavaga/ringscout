@@ -3182,4 +3182,515 @@ def test_inr_upi_razorpay_credits_webhook_and_x402_micro_rail(
         update_runtime_payment_config(gate_mode="off", star_gate_mode="off")
 
 
+def test_v4_accounts_email_otp_key_claim_oauth21_pkce_and_admin_revenue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end v4.0 verification: Email OTP accounts, atomic rk_live_ claim, account-bound UPI,
+    full MCP OAuth 2.1 PKCE (S256) + refresh rotation + revocation, Zero-Connection refund, & /api/admin/inr-revenue."""
+    import base64
+    import hashlib
+    import hmac
+    import re
+    import urllib.parse
+    import httpx as _httpx
+    import ringscout.a2a_gateway as a2a_gateway
+    import ringscout.inr_payments as inr_payments
+    from ringscout.accounts_oauth import ACCOUNT_OAUTH_STORE
+    from ringscout.inr_payments import INR_CREDIT_LEDGER, update_runtime_razorpay_config
+    from ringscout.models import PlaceCategory
+    from ringscout.stripe_protocol import update_runtime_payment_config
+
+    monkeypatch.setenv("RINGSCOUT_PUBLIC_CONSUMER_ACCESS", "1")
+    monkeypatch.setenv("RINGSCOUT_ADMIN_PASSCODE", "admin-v4-secret")
+    INR_CREDIT_LEDGER.reset_for_tests()
+    ACCOUNT_OAUTH_STORE.reset_for_tests()
+    update_runtime_razorpay_config(
+        key_id="rzp_live_V4ProdKey12345",
+        key_secret="rzp_live_secret_v4_987",
+        webhook_secret="whsec_v4_test_secret",
+    )
+    update_runtime_payment_config(gate_mode="required", star_gate_mode="off")
+
+    created_links: list[dict[str, Any]] = []
+
+    class FakeRzpHttpClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeRzpHttpClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> Any:
+            body = kwargs.get("json") or {}
+            created_links.append(body)
+            ref = body.get("reference_id", "rs_inr_v4")
+
+            class _Resp:
+                status_code = 200
+                text = "{}"
+
+                def json(self) -> dict[str, Any]:
+                    return {
+                        "id": f"plink_V4_{len(created_links)}",
+                        "short_url": f"https://rzp.io/i/{ref}",
+                        "status": "created",
+                    }
+
+            return _Resp()
+
+    monkeypatch.setattr(inr_payments.httpx, "AsyncClient", FakeRzpHttpClient)
+
+    async def fake_discover_v4(req: DiscoverRequest) -> DiscoverResponse:
+        return DiscoverResponse(
+            query="hotels",
+            place_category=PlaceCategory.HOTEL,
+            city=req.city,
+            locality=req.locality,
+            source="vertex_google_maps_grounding",
+            shops=[
+                IndianShopTarget(
+                    shop_id="hotel_v4_1",
+                    name="Bandra Sea View Hotel",
+                    phone_e164="+912226401122",
+                    phone_display="+91 22 2640 1122",
+                    address="Bandra West, Mumbai",
+                    locality="Bandra West",
+                    city="Mumbai",
+                    open_status="OPEN NOW",
+                    is_open_now=True,
+                    category="Hotel",
+                )
+            ],
+        )
+
+    monkeypatch.setattr(a2a_gateway, "discover_indian_shops", fake_discover_v4)
+
+    app = create_app(synthesize_audio=False, require_provenance=True)
+    client = TestClient(app)
+
+    try:
+        # 1. Seed a pre-existing paid ₹19 API key (10 live calls) before account creation
+        pre_topup = client.post("/api/v1/inr/topup", json={"pack_id": "starter_19"}).json()
+        legacy_key = pre_topup["api_key"]
+        assert legacy_key.startswith("rk_live_")
+        pre_wh_body = json.dumps(
+            {
+                "event": "payment_link.paid",
+                "payload": {
+                    "payment_link": {
+                        "entity": {
+                            "id": pre_topup["razorpay_payment_link_id"],
+                            "reference_id": pre_topup["order_id"],
+                            "amount": 1900,
+                            "currency": "INR",
+                            "notes": {
+                                "order_id": pre_topup["order_id"],
+                                "pack_id": "starter_19",
+                                "key_hash": inr_payments.hash_api_key(legacy_key),
+                                "key_masked": inr_payments.mask_api_key(legacy_key),
+                            },
+                        }
+                    },
+                    "payment": {"entity": {"id": "pay_Legacy19", "amount": 1900, "currency": "INR"}},
+                },
+            }
+        ).encode("utf-8")
+        pre_sig = hmac.new(b"whsec_v4_test_secret", pre_wh_body, hashlib.sha256).hexdigest()
+        assert (
+            client.post(
+                "/api/payments/razorpay/webhook",
+                content=pre_wh_body,
+                headers={"X-Razorpay-Signature": pre_sig, "Content-Type": "application/json"},
+            ).status_code
+            == 200
+        )
+
+        # 2. Passwordless Email 6-Digit OTP Sign-In
+        assert client.get("/api/account/me").json()["authenticated"] is False
+        otp_start = client.post("/auth/email/start", json={"email": "manav.tester@example.com"})
+        assert otp_start.status_code == 200
+        dev_code = otp_start.json()["dev_otp"]
+        assert len(dev_code) == 6
+
+        # Wrong code fails closed with 401
+        bad_otp = client.post(
+            "/auth/email/verify", json={"email": "manav.tester@example.com", "code": "000000"}
+        )
+        assert bad_otp.status_code == 401
+
+        good_otp = client.post(
+            "/auth/email/verify", json={"email": "manav.tester@example.com", "code": dev_code}
+        )
+        assert good_otp.status_code == 200
+        assert "rs_session" in client.cookies
+
+        me_before = client.get("/api/account/me").json()
+        assert me_before["authenticated"] is True
+        assert me_before["user"]["email"] == "manav.tester@example.com"
+        assert me_before["user"]["credits_remaining"] == 0
+
+        # 3. Atomic Claim of existing ₹19 rk_live_ key into unified account (zero double-claim!)
+        claim1 = client.post("/api/account/claim-key", json={"api_key": legacy_key})
+        assert claim1.status_code == 200
+        assert claim1.json()["credits_transferred"] == 10
+        assert claim1.json()["credits_remaining"] == 10
+
+        claim2 = client.post("/api/account/claim-key", json={"api_key": legacy_key})
+        assert claim2.status_code == 400  # Already claimed / 0 remaining
+
+        # P0 Regression: rk_test_ key CANNOT be laundered into a live Razorpay account wallet!
+        fake_test_key = "rk_test_FakeTestModeKey1234567890"
+        INR_CREDIT_LEDGER._accounts[inr_payments.hash_api_key(fake_test_key)] = {
+            "key_hash": inr_payments.hash_api_key(fake_test_key),
+            "key_masked": inr_payments.mask_api_key(fake_test_key),
+            "credits_remaining": 100,
+            "credits_purchased": 100,
+            "credits_used": 0,
+            "total_paid_inr": 99,
+        }
+        launder_resp = client.post("/api/account/claim-key", json={"api_key": fake_test_key})
+        assert launder_resp.status_code == 400
+        assert "rk_test_" in launder_resp.json()["detail"]
+        INR_CREDIT_LEDGER._accounts.pop(inr_payments.hash_api_key(fake_test_key), None)
+
+        # 4. Signed-in Account-Bound UPI Top-Up (₹49 = 30 calls -> total 40 calls)
+        acct_topup = client.post("/api/v1/inr/topup", json={"pack_id": "pro_49"}).json()
+        assert acct_topup["account_bound"] is True
+        assert acct_topup["api_key"] is None
+
+        acct_wh_body = json.dumps(
+            {
+                "event": "payment_link.paid",
+                "payload": {
+                    "payment_link": {
+                        "entity": {
+                            "id": acct_topup["razorpay_payment_link_id"],
+                            "reference_id": acct_topup["order_id"],
+                            "amount": 4900,
+                            "currency": "INR",
+                            "notes": {
+                                "order_id": acct_topup["order_id"],
+                                "pack_id": "pro_49",
+                                "user_id": me_before["user"]["user_id"],
+                            },
+                        }
+                    },
+                    "payment": {"entity": {"id": "pay_Account49", "amount": 4900, "currency": "INR"}},
+                },
+            }
+        ).encode("utf-8")
+        acct_sig = hmac.new(b"whsec_v4_test_secret", acct_wh_body, hashlib.sha256).hexdigest()
+        wh_acct_res = client.post(
+            "/api/payments/razorpay/webhook",
+            content=acct_wh_body,
+            headers={"X-Razorpay-Signature": acct_sig, "Content-Type": "application/json"},
+        )
+        assert wh_acct_res.status_code == 200
+        assert wh_acct_res.json()["account_bound"] is True
+        assert wh_acct_res.json()["credits_remaining"] == 40
+
+        # Session-aware GET /api/v1/inr/credits works without passing X-RingScout-Key!
+        sess_bal = client.get("/api/v1/inr/credits").json()
+        assert sess_bal["found"] is True
+        assert sess_bal["account_bound"] is True
+        assert sess_bal["credits_remaining"] == 40
+
+        # 5. Official MCP OAuth 2.1 Discovery + PKCE S256 Agent E2E Flow
+        prm = client.get("/.well-known/oauth-protected-resource").json()
+        assert prm["resource"].endswith("/mcp")
+        asm = client.get("/.well-known/oauth-authorization-server").json()
+        assert asm["code_challenge_methods_supported"] == ["S256"]
+
+        # Reject unsafe redirect URI & fragment URI
+        bad_reg = client.post(
+            "/oauth/register",
+            json={"client_name": "Evil", "redirect_uris": ["javascript:alert(1)"]},
+        )
+        assert bad_reg.status_code == 400
+        frag_reg = client.post(
+            "/oauth/register",
+            json={"client_name": "Frag", "redirect_uris": ["https://claude.ai/cb#frag"]},
+        )
+        assert frag_reg.status_code == 400
+
+        # Register Claude Desktop / Web OAuth client
+        reg_resp = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Claude AI",
+                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            },
+        )
+        assert reg_resp.status_code == 201
+        oauth_cid = reg_resp.json()["client_id"]
+
+        # Generate PKCE S256 verifier + challenge
+        code_verifier = "ringscout_pkce_verifier_" + ("a" * 32)
+        code_challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+            .decode("ascii")
+            .rstrip("=")
+        )
+        auth_page = client.get(
+            "/oauth/authorize",
+            params={
+                "client_id": oauth_cid,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "response_type": "code",
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "state": "xyz_state_123",
+            },
+        )
+        assert auth_page.status_code == 200
+        assert auth_page.headers.get("x-frame-options") == "DENY"
+        assert "frame-ancestors 'none'" in (auth_page.headers.get("content-security-policy") or "")
+        assert "Connect Claude AI" in auth_page.text
+        csrf_m = re.search(r'name="csrf_token"\s+value="([^"]+)"', auth_page.text)
+        assert csrf_m is not None
+        csrf_tok = csrf_m.group(1)
+
+        # P1 Regression: DOM csrf_token MUST NOT be accepted as an rs_session auth cookie (HMAC domain separation!)
+        from ringscout.accounts_oauth import verify_session_cookie
+        assert verify_session_cookie(csrf_tok) is None
+
+        # P1 Regression: Tampering scope or state on POST /oauth/authorize fails CSRF check
+        tampered_scope = client.post(
+            "/oauth/authorize",
+            data={
+                "csrf_token": csrf_tok,
+                "client_id": oauth_cid,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "state": "xyz_state_123",
+                "scope": "admin:all",
+                "decision": "allow",
+            },
+            follow_redirects=False,
+        )
+        assert tampered_scope.status_code == 400
+
+        # User clicks Allow -> 302 redirect with auth code
+        allow_resp = client.post(
+            "/oauth/authorize",
+            data={
+                "csrf_token": csrf_tok,
+                "client_id": oauth_cid,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "state": "xyz_state_123",
+                "scope": "scout:call wallet:read wallet:topup",
+                "decision": "allow",
+            },
+            follow_redirects=False,
+        )
+        assert allow_resp.status_code == 302
+        loc = allow_resp.headers["location"]
+        parsed_q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(loc).query))
+        assert parsed_q["state"] == "xyz_state_123"
+        auth_code = parsed_q["code"]
+
+        # Wrong PKCE verifier rejected
+        bad_tok = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "client_id": oauth_cid,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_verifier": "wrong_verifier_" + ("x" * 36),
+            },
+        )
+        assert bad_tok.status_code == 400
+        assert bad_tok.json()["error"] == "invalid_grant"
+
+        # Valid PKCE verifier issues rs_oat_ + rs_ort_
+        tok_resp = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "client_id": oauth_cid,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_verifier": code_verifier,
+            },
+        )
+        assert tok_resp.status_code == 200
+        tok_data = tok_resp.json()
+        access_tok = tok_data["access_token"]
+        refresh_tok = tok_data["refresh_token"]
+        assert access_tok.startswith("rs_oat_")
+        assert refresh_tok.startswith("rs_ort_")
+
+        # Replaying auth code fails
+        assert (
+            client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "client_id": oauth_cid,
+                    "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                    "code_verifier": code_verifier,
+                },
+            ).status_code
+            == 400
+        )
+
+        # Agent checks credits via MCP with OAuth Bearer (zero api_key!)
+        mcp_chk = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {access_tok}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "check_ringscout_credits", "arguments": {}},
+            },
+        )
+        assert mcp_chk.status_code == 200
+        chk_payload = json.loads(mcp_chk.json()["result"]["content"][0]["text"])
+        assert chk_payload["account_bound"] is True
+        assert chk_payload["credits_remaining"] == 40
+
+        # Agent executes a live scout call via MCP using OAuth wallet (40 -> 39 credits!)
+        mcp_scout = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {access_tok}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "scout_places_on_google_maps",
+                    "arguments": {
+                        "place_category": "hotel",
+                        "city": "Mumbai",
+                        "locality": "Bandra West",
+                        "item_question": "Deluxe room tonight and direct tariff in INR",
+                        "execution_mode": "swarm",
+                    },
+                },
+            },
+        )
+        assert mcp_scout.status_code == 200
+        assert mcp_scout.json()["result"]["isError"] is False, mcp_scout.json()
+        scout_json = json.loads(mcp_scout.json()["result"]["content"][0]["text"])
+        assert scout_json["settlement"]["rail"] == "ringscout-oauth-inr-wallet"
+        assert client.get("/api/v1/inr/credits").json()["credits_remaining"] == 39
+
+        # Zero-Connection Guarantee auto-refunds OAuth wallet when 0 places found (39 -> 39)
+        async def empty_discover_v4(req: DiscoverRequest) -> DiscoverResponse:
+            return DiscoverResponse(
+                query="none",
+                place_category=PlaceCategory.HOTEL,
+                city=req.city,
+                locality=req.locality,
+                source="vertex_google_maps_grounding",
+                shops=[],
+            )
+
+        monkeypatch.setattr(a2a_gateway, "discover_indian_shops", empty_discover_v4)
+        mcp_zero = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {access_tok}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "scout_places_on_google_maps",
+                    "arguments": {
+                        "place_category": "hotel",
+                        "city": "Mumbai",
+                        "locality": "Bandra West",
+                        "item_question": "Deluxe room tonight",
+                        "execution_mode": "swarm",
+                    },
+                },
+            },
+        )
+        assert mcp_zero.status_code == 200
+        zero_json = json.loads(mcp_zero.json()["result"]["content"][0]["text"])
+        assert zero_json["settlement"]["credit_refunded"] is True
+        assert client.get("/api/v1/inr/credits").json()["credits_remaining"] == 39
+
+        # Refresh token rotation invalidates old access token & issues new pair
+        rot_resp = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_tok,
+                "client_id": oauth_cid,
+            },
+        )
+        assert rot_resp.status_code == 200
+        new_access_tok = rot_resp.json()["access_token"]
+        assert new_access_tok != access_tok
+
+        # Old access token now fails closed on /mcp
+        old_tok_mcp = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {access_tok}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "check_ringscout_credits", "arguments": {}},
+            },
+        )
+        assert old_tok_mcp.json()["result"]["isError"] is True
+
+        # 6. Founder Revenue Cockpit (/api/admin/inr-revenue) — exact math, zero double-count
+        assert client.get("/api/admin/inr-revenue").status_code == 401
+        rev_resp = client.get(
+            "/api/admin/inr-revenue", headers={"X-RingScout-Passcode": "admin-v4-secret"}
+        )
+        assert rev_resp.status_code == 200
+        rev = rev_resp.json()
+        assert rev["total_inr_collected"] == 68  # ₹19 + ₹49 (no double-count from key claim!)
+        assert rev["total_orders_paid"] == 2
+        assert rev["credits_sold"] == 40
+        assert rev["credits_used"] == 1
+        assert rev["credits_remaining"] == 39
+        assert rev["est_vobiz_cost_inr"] == 0.32
+        assert rev["est_gross_margin_inr"] == 67.68
+        assert rev["active_oauth_connections"] == 1
+        assert len(rev["recent_orders"]) == 2
+
+        # 7. 1-Click Disconnect AI in /account revokes active OAuth connection immediately
+        me_after = client.get("/api/account/me").json()
+        assert len(me_after["connected_ais"]) == 1
+        conn_id = me_after["connected_ais"][0]["connection_id"]
+        assert client.post("/api/account/oauth/revoke", json={"connection_id": conn_id}).json()["revoked"] is True
+
+        revoked_call = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {new_access_tok}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {"name": "check_ringscout_credits", "arguments": {}},
+            },
+        )
+        assert revoked_call.json()["result"]["isError"] is True
+
+        # 8. Human UI HTML Smoke Checks across /, /account, /admin
+        assert "syncAccountAndClearStaleKey" in client.get("/").text
+        assert "claimKeyInput" in client.get("/account").text
+        assert "revTotalInr" in client.get("/admin").text
+    finally:
+        INR_CREDIT_LEDGER.reset_for_tests()
+        ACCOUNT_OAUTH_STORE.reset_for_tests()
+        update_runtime_razorpay_config(key_id="", key_secret="", webhook_secret="")
+        update_runtime_payment_config(gate_mode="off", star_gate_mode="off")
+
+
+
 

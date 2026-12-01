@@ -260,6 +260,43 @@ class _FirestoreRestAdapter:
             body = resp.json()
             return self._decode_fields(body.get("fields") or {}), body.get("updateTime")
 
+    async def list_collection_docs(
+        self, collection: str, page_size: int = 200, max_pages: int = 5
+    ) -> list[dict[str, Any]]:
+        """List decoded documents in a Firestore collection via REST (paginated, bounded)."""
+        if not self.is_enabled():
+            return []
+        safe_col = _validate_firestore_doc_id(collection)
+        token = await asyncio.to_thread(self._get_token)
+        out: list[dict[str, Any]] = []
+        next_page_token = ""
+        async with httpx.AsyncClient(timeout=8.0) as http:
+            for _ in range(max_pages):
+                params: dict[str, Any] = {"pageSize": min(max(1, page_size), 300)}
+                if next_page_token:
+                    params["pageToken"] = next_page_token
+                resp = await http.get(
+                    f"{self.base_url}/{safe_col}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    params=params,
+                )
+                if resp.status_code == 404:
+                    break
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Firestore list_collection_docs failed ({safe_col}): HTTP {resp.status_code}"
+                    )
+                body = resp.json()
+                for doc in body.get("documents") or []:
+                    decoded = self._decode_fields(doc.get("fields") or {})
+                    if doc.get("name"):
+                        decoded.setdefault("_doc_id", str(doc["name"]).rsplit("/", 1)[-1])
+                    out.append(decoded)
+                next_page_token = str(body.get("nextPageToken") or "")
+                if not next_page_token:
+                    break
+        return out
+
     async def put_doc(self, collection: str, doc_id: str, data: dict[str, Any]) -> None:
         if not self.is_enabled():
             return
@@ -515,6 +552,8 @@ class InrCreditLedger:
         self._processed_payments: OrderedDict[str, str] = OrderedDict()
         # order_id -> payment_id (prevents double-credit across payment_link.paid + payment.captured)
         self._processed_orders: OrderedDict[str, str] = OrderedDict()
+        # Local in-memory payment events mirror (used in dev/pytest for receipts & founder revenue cockpit)
+        self._local_events: list[dict[str, Any]] = []
         self._firestore = _FirestoreRestAdapter(
             project_id or os.environ.get("GCP_PROJECT_ID", "manav-chub").strip() or "manav-chub"
         )
@@ -524,27 +563,41 @@ class InrCreditLedger:
         self._pending_orders.clear()
         self._processed_payments.clear()
         self._processed_orders.clear()
+        self._local_events.clear()
+
+    def _record_local_event(self, ev: dict[str, Any]) -> None:
+        self._local_events.append(dict(ev))
+        if len(self._local_events) > 2048:
+            del self._local_events[: len(self._local_events) - 2048]
 
     def register_pending_order(
         self,
         *,
         order_id: str,
-        api_key: str,
+        api_key: str = "",
         pack_id: str,
         amount_inr: int,
         credits: int,
         github_username: str = "",
         plink_id: str = "",
         short_url: str = "",
+        user_id: str = "",
     ) -> dict[str, Any]:
-        khash = hash_api_key(api_key)
+        clean_uid = (user_id or "").strip()
+        if clean_uid:
+            khash = f"user_{clean_uid}"
+            kmasked = f"account:{clean_uid[:10]}"
+        else:
+            khash = hash_api_key(api_key)
+            kmasked = mask_api_key(api_key)
         clean_gh = github_username.strip().lstrip("@").lower()
         if clean_gh and not _GH_HANDLE_RE.match(clean_gh):
             clean_gh = ""
         rec = {
             "order_id": order_id,
+            "user_id": clean_uid,
             "key_hash": khash,
-            "key_masked": mask_api_key(api_key),
+            "key_masked": kmasked,
             "pack_id": pack_id,
             "amount_inr": int(amount_inr),
             "credits": int(credits),
@@ -673,7 +726,37 @@ class InrCreditLedger:
                 if order_id in self._pending_orders:
                     self._pending_orders[order_id]["status"] = "paid"
                     self._pending_orders[order_id]["payment_id"] = payment_id
+            self._record_local_event(
+                {
+                    "payment_id": payment_id,
+                    "order_id": order_id,
+                    "key_hash": key_hash,
+                    "key_masked": acc.get("key_masked", key_masked),
+                    "pack_id": pack_id,
+                    "amount_inr": int(amount_inr),
+                    "credits": int(credits),
+                    "credited_at": now_iso,
+                }
+            )
             return True, dict(acc)
+
+    async def list_payment_events(
+        self, *, user_id: str | None = None, key_hash: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """List verified Razorpay INR payment events (from Firestore on Cloud Run or local log in dev)."""
+        if self._firestore.is_enabled():
+            events = await self._firestore.list_collection_docs("ringscout_razorpay_events", page_size=200)
+        else:
+            events = list(self._local_events)
+        filtered: list[dict[str, Any]] = []
+        for ev in events:
+            if user_id and str(ev.get("user_id") or "") != user_id:
+                continue
+            if key_hash and str(ev.get("key_hash") or "") != key_hash:
+                continue
+            filtered.append(ev)
+        filtered.sort(key=lambda x: str(x.get("credited_at") or ""), reverse=True)
+        return filtered[: max(1, min(limit, 200))]
 
     async def _read_account_authoritative(self, key_hash: str) -> dict[str, Any] | None:
         if self._firestore.is_enabled():
@@ -817,8 +900,9 @@ async def create_razorpay_upi_topup(
     customer_name: str = "",
     customer_email: str = "",
     customer_phone: str = "",
+    user_id: str = "",
 ) -> dict[str, Any]:
-    """Create a dynamic Razorpay UPI Payment Link in INR and return the checkout URL + caller API key."""
+    """Create a dynamic Razorpay UPI Payment Link in INR and return the checkout URL + caller API key or account binding."""
     clean_pack = (pack_id or "pro_49").strip().lower()
     pack = INR_CREDIT_PACKS.get(clean_pack)
     if not pack:
@@ -835,26 +919,47 @@ async def create_razorpay_upi_topup(
 
     is_live = key_id.startswith("rzp_live_")
     expected_prefix = "rk_live_" if is_live else "rk_test_"
-    clean_existing = (existing_api_key or "").strip()
-    if clean_existing:
-        if not is_valid_ringscout_api_key(clean_existing):
-            raise ValueError("Invalid existing_api_key format (expected rk_live_... or rk_test_...)")
-        if not clean_existing.startswith(expected_prefix):
-            raise ValueError(
-                f"API key mode mismatch: server is in {'live' if is_live else 'test'} Razorpay mode "
-                f"(expected '{expected_prefix}...' key)."
-            )
-        api_key = clean_existing
+    clean_uid = (user_id or "").strip()
+    if clean_uid:
+        _validate_firestore_doc_id(clean_uid)
+        api_key = ""
         is_new_key = False
+        key_hash = f"user_{clean_uid}"
+        key_masked = f"account:{clean_uid[:10]}"
     else:
-        api_key = generate_ringscout_api_key(is_live=is_live)
-        is_new_key = True
+        clean_existing = (existing_api_key or "").strip()
+        if clean_existing:
+            if not is_valid_ringscout_api_key(clean_existing):
+                raise ValueError("Invalid existing_api_key format (expected rk_live_... or rk_test_...)")
+            if not clean_existing.startswith(expected_prefix):
+                raise ValueError(
+                    f"API key mode mismatch: server is in {'live' if is_live else 'test'} Razorpay mode "
+                    f"(expected '{expected_prefix}...' key)."
+                )
+            api_key = clean_existing
+            is_new_key = False
+        else:
+            api_key = generate_ringscout_api_key(is_live=is_live)
+            is_new_key = True
+        key_hash = hash_api_key(api_key)
+        key_masked = mask_api_key(api_key)
 
     order_id = f"rs_inr_{secrets.token_hex(8)}"
-    key_hash = hash_api_key(api_key)
     clean_gh = github_username.strip().lstrip("@")
     clean_base = base_url.rstrip("/")
     expire_by = int(time.time()) + 3600  # 1 hour UPI checkout expiry
+
+    notes_obj: dict[str, str] = {
+        "order_id": order_id,
+        "pack_id": pack["pack_id"],
+        "credits": str(pack["credits"]),
+        "amount_inr": str(pack["amount_inr"]),
+        "key_hash": key_hash,
+        "key_masked": key_masked,
+        "github_username": clean_gh[:40],
+    }
+    if clean_uid:
+        notes_obj["user_id"] = clean_uid
 
     payload: dict[str, Any] = {
         "amount": int(pack["amount_paise"]),
@@ -865,15 +970,7 @@ async def create_razorpay_upi_topup(
         "expire_by": expire_by,
         "reminder_enable": False,
         "notify": {"sms": False, "email": False},
-        "notes": {
-            "order_id": order_id,
-            "pack_id": pack["pack_id"],
-            "credits": str(pack["credits"]),
-            "amount_inr": str(pack["amount_inr"]),
-            "key_hash": key_hash,
-            "key_masked": mask_api_key(api_key),
-            "github_username": clean_gh[:40],
-        },
+        "notes": notes_obj,
         "callback_url": f"{clean_base}/payments/inr/success?order_id={order_id}",
         "callback_method": "get",
     }
@@ -916,8 +1013,35 @@ async def create_razorpay_upi_topup(
         github_username=clean_gh,
         plink_id=plink_id,
         short_url=short_url,
+        user_id=clean_uid,
     )
     await INR_CREDIT_LEDGER.save_pending_order_remote(pending_rec)
+
+    if clean_uid:
+        agent_wf = {
+            "step_1_show_user_only_link": (
+                f"Share ONLY the clickable link {short_url} (₹{pack['amount_inr']} for {pack['credits']} live calls) "
+                "and ask the user to reply 'Paid'. Credits go straight into their connected RingScout account — no API key needed!"
+            ),
+            "step_2_verify_and_resume": (
+                "When the user replies 'Paid', call `check_ringscout_credits` (no api_key needed!) to confirm "
+                "`ready_to_call=true`, then immediately call `scout_places_on_google_maps`."
+            ),
+        }
+    else:
+        agent_wf = {
+            "step_1_show_user_only_link": (
+                f"Share ONLY the clickable link {short_url} (₹{pack['amount_inr']} for {pack['credits']} live calls) "
+                "and ask the user to reply 'Paid' after completing UPI. Do NOT ask the user to copy-paste an API key."
+            ),
+            "step_2_retain_key_in_context": (
+                "Keep `api_key` in your conversation context. Optionally mention they can sign in at /account or connect via OAuth so future chats share one wallet."
+            ),
+            "step_3_verify_and_resume": (
+                f"When the user replies 'Paid', call `check_ringscout_credits` with `api_key` and `order_id='{order_id}'` "
+                "to confirm `ready_to_call=true`, then immediately call `scout_places_on_google_maps` passing `api_key`."
+            ),
+        }
 
     return {
         "order_id": order_id,
@@ -929,7 +1053,8 @@ async def create_razorpay_upi_topup(
         "currency": "INR",
         "credits": pack["credits"],
         "upi_payment_url": short_url,
-        "api_key": api_key,
+        "account_bound": bool(clean_uid),
+        "api_key": api_key or None,
         "is_new_key": is_new_key,
         "github_username": clean_gh or None,
         "expires_at": datetime.datetime.fromtimestamp(expire_by, tz=datetime.timezone.utc).strftime(
@@ -939,20 +1064,7 @@ async def create_razorpay_upi_topup(
             f"1. Open {short_url} and pay ₹{pack['amount_inr']} via GPay, PhonePe, Paytm, or any UPI app. "
             f"2. Your {pack['credits']} live +91 calls activate automatically in ~1 second upon UPI confirmation."
         ),
-        "agent_workflow": {
-            "step_1_show_user_only_link": (
-                f"Share ONLY the clickable link {short_url} (₹{pack['amount_inr']} for {pack['credits']} live calls) "
-                "and ask the user to reply 'Paid' after completing UPI. Do NOT ask the user to copy-paste an API key."
-            ),
-            "step_2_retain_key_in_context": (
-                "Keep `api_key` in your conversation context. Optionally mention they can save it once as an "
-                "`X-RingScout-Key` header in Claude/Cursor MCP settings so future chats reuse their remaining calls."
-            ),
-            "step_3_verify_and_resume": (
-                f"When the user replies 'Paid', call `check_ringscout_credits` with `api_key` and `order_id='{order_id}'` "
-                "to confirm `ready_to_call=true`, then immediately call `scout_places_on_google_maps` passing `api_key`."
-            ),
-        },
+        "agent_workflow": agent_wf,
     }
 
 
@@ -978,6 +1090,7 @@ async def process_razorpay_webhook_event(
     notes = plink_entity.get("notes") or pay_entity.get("notes") or {}
     payment_id = str(pay_entity.get("id") or plink_entity.get("id") or "").strip()
     order_id = str(notes.get("order_id") or plink_entity.get("reference_id") or "").strip()
+    user_id = str(notes.get("user_id") or "").strip()
     key_hash = str(notes.get("key_hash") or "").strip()
     key_masked = str(notes.get("key_masked") or "rk_••••").strip()
     pack_id = str(notes.get("pack_id") or "").strip()
@@ -985,6 +1098,7 @@ async def process_razorpay_webhook_event(
 
     pending = await INR_CREDIT_LEDGER.get_order_async(order_id) if order_id else None
     if pending:
+        user_id = user_id or str(pending.get("user_id") or "")
         key_hash = key_hash or str(pending.get("key_hash") or "")
         key_masked = key_masked if key_masked != "rk_••••" else str(pending.get("key_masked") or "rk_••••")
         pack_id = pack_id or str(pending.get("pack_id") or "")
@@ -1013,26 +1127,137 @@ async def process_razorpay_webhook_event(
     amount_inr = amount_paise // 100
     credits = int(pack["credits"])
 
-    if not payment_id or not key_hash:
-        return {"ok": False, "reason": "Missing payment_id or key_hash in Razorpay event"}
+    if not payment_id or (not key_hash and not user_id):
+        return {"ok": False, "reason": "Missing payment_id or recipient in Razorpay event"}
 
-    newly_credited, acc = await INR_CREDIT_LEDGER.credit_payment(
-        payment_id=payment_id,
-        key_hash=key_hash,
-        credits=credits,
-        amount_inr=amount_inr,
-        key_masked=key_masked,
-        github_username=github_username,
-        order_id=order_id,
-        pack_id=pack_id,
-    )
+    if user_id:
+        from ringscout.accounts_oauth import ACCOUNT_OAUTH_STORE
+
+        newly_credited, acc = await ACCOUNT_OAUTH_STORE.credit_user_payment(
+            user_id=user_id,
+            payment_id=payment_id,
+            order_id=order_id,
+            credits=credits,
+            amount_inr=amount_inr,
+            pack_id=pack_id,
+        )
+        if order_id and order_id in INR_CREDIT_LEDGER._pending_orders:
+            INR_CREDIT_LEDGER._pending_orders[order_id]["status"] = "paid"
+            INR_CREDIT_LEDGER._pending_orders[order_id]["payment_id"] = payment_id
+    else:
+        newly_credited, acc = await INR_CREDIT_LEDGER.credit_payment(
+            payment_id=payment_id,
+            key_hash=key_hash,
+            credits=credits,
+            amount_inr=amount_inr,
+            key_masked=key_masked,
+            github_username=github_username,
+            order_id=order_id,
+            pack_id=pack_id,
+        )
     return {
         "ok": True,
         "event": event_name,
         "newly_credited": newly_credited,
         "payment_id": payment_id,
         "order_id": order_id,
+        "account_bound": bool(user_id),
         "amount_inr": amount_inr,
         "credits_added": credits if newly_credited else 0,
         "credits_remaining": int(acc.get("credits_remaining", 0)),
+    }
+
+
+VOBIZ_ESTIMATED_COST_PER_CALL_INR = 0.32
+
+
+async def build_admin_revenue_report() -> dict[str, Any]:
+    """Founder revenue, margin, active wallets, OAuth connections & recent Razorpay orders report."""
+    from ringscout.accounts_oauth import ACCOUNT_OAUTH_STORE
+
+    if INR_CREDIT_LEDGER._firestore.is_enabled():
+        keys = await INR_CREDIT_LEDGER._firestore.list_collection_docs("ringscout_credit_keys", page_size=200)
+        events = await INR_CREDIT_LEDGER._firestore.list_collection_docs("ringscout_razorpay_events", page_size=200)
+        storage_backend = "firestore"
+    else:
+        keys = list(INR_CREDIT_LEDGER._accounts.values())
+        events = list(INR_CREDIT_LEDGER._local_events)
+        storage_backend = "in_memory"
+
+    users = await ACCOUNT_OAUTH_STORE.list_all_users_for_admin()
+    active_oauth = await ACCOUNT_OAUTH_STORE.count_active_oauth_connections()
+
+    user_email_by_id = {str(u.get("user_id") or ""): str(u.get("email") or "") for u in users}
+
+    total_inr_collected = sum(int(ev.get("amount_inr", 0)) for ev in events)
+    total_credits_sold = sum(int(ev.get("credits", 0)) for ev in events)
+
+    # Fallback if in-memory tests credited via direct ledger manipulation without events
+    if not events and (keys or users):
+        total_inr_collected = sum(
+            int(k.get("total_paid_inr", 0)) for k in keys if not k.get("claimed_by_user_id")
+        ) + sum(int(u.get("total_paid_inr", 0)) for u in users)
+        total_credits_sold = sum(
+            int(k.get("credits_purchased", 0)) for k in keys if not k.get("claimed_by_user_id")
+        ) + sum(int(u.get("credits_purchased", 0)) for u in users)
+
+    credits_remaining = sum(int(k.get("credits_remaining", 0)) for k in keys) + sum(
+        int(u.get("credits_remaining", 0)) for u in users
+    )
+    credits_used = sum(int(k.get("credits_used", 0)) for k in keys) + sum(
+        int(u.get("credits_used", 0)) for u in users
+    )
+
+    est_vobiz_cost_inr = round(credits_used * VOBIZ_ESTIMATED_COST_PER_CALL_INR, 2)
+    # Razorpay ~2% fee on UPI/Cards (UPI is 0% MDR for most merchants, ~2% conservative blended estimate)
+    est_gross_margin_inr = round(total_inr_collected - est_vobiz_cost_inr, 2)
+    est_gross_margin_pct = (
+        round((est_gross_margin_inr / total_inr_collected) * 100.0, 1)
+        if total_inr_collected > 0
+        else 0.0
+    )
+
+    events_sorted = sorted(events, key=lambda x: str(x.get("credited_at") or ""), reverse=True)
+    recent_orders = []
+    for ev in events_sorted[:50]:
+        uid = str(ev.get("user_id") or "")
+        recent_orders.append(
+            {
+                "payment_id": str(ev.get("payment_id") or ""),
+                "order_id": str(ev.get("order_id") or ""),
+                "pack_id": str(ev.get("pack_id") or ""),
+                "amount_inr": int(ev.get("amount_inr", 0)),
+                "credits": int(ev.get("credits", 0)),
+                "credited_at": str(ev.get("credited_at") or ""),
+                "recipient": (
+                    user_email_by_id.get(uid) or uid
+                    if uid
+                    else str(ev.get("key_masked") or "rk_••••")
+                ),
+                "recipient_type": "account" if uid else "api_key",
+            }
+        )
+
+    rzp_status = masked_razorpay_status()
+    return {
+        "storage_backend": storage_backend,
+        "razorpay_mode": rzp_status["mode"],
+        "total_inr_collected": total_inr_collected,
+        "total_orders_paid": len(events),
+        "total_accounts": len(users),
+        "paid_accounts": sum(1 for u in users if int(u.get("total_paid_inr", 0)) > 0),
+        "paid_api_keys": sum(
+            1
+            for k in keys
+            if int(k.get("total_paid_inr", 0)) > 0 and not k.get("claimed_by_user_id")
+        ),
+        "credits_sold": total_credits_sold,
+        "credits_remaining": credits_remaining,
+        "credits_used": credits_used,
+        "est_vobiz_cost_per_call_inr": VOBIZ_ESTIMATED_COST_PER_CALL_INR,
+        "est_vobiz_cost_inr": est_vobiz_cost_inr,
+        "est_gross_margin_inr": est_gross_margin_inr,
+        "est_gross_margin_pct": est_gross_margin_pct,
+        "active_oauth_connections": active_oauth,
+        "recent_orders": recent_orders,
     }

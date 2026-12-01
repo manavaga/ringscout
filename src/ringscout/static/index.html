@@ -137,6 +137,7 @@
       border-radius: 6px;
       background: var(--surface);
       border: 1px solid var(--border);
+      white-space: nowrap;
     }
     .dot {
       width: 7px;
@@ -148,11 +149,13 @@
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-wrap: nowrap;
     }
     .nav-link {
       text-decoration: none;
       color: var(--ink-muted);
-      font-size: 0.84rem;
+      font-size: 0.82rem;
+      white-space: nowrap;
       font-weight: 500;
       padding: 6px 11px;
       border-radius: var(--radius-sm);
@@ -770,9 +773,10 @@
         </span>
       </div>
       <nav class="nav-links">
-        <a href="/dashboard" class="nav-link">Live Dashboard</a>
-        <a href="/developers" class="nav-link">MCP &amp; Agents</a>
-        <button type="button" id="openUpiModalBtn" class="nav-link" style="cursor:pointer;color:#fbbf24;border:1px solid rgba(251,191,36,0.32);background:rgba(251,191,36,0.08);font-family:inherit;">⚡ Buy INR Credits (UPI)</button>
+        <a href="/dashboard" class="nav-link">Dashboard</a>
+        <a href="/developers" class="nav-link">MCP</a>
+        <button type="button" id="openUpiModalBtn" class="nav-link" style="cursor:pointer;color:#fbbf24;border:1px solid rgba(251,191,36,0.32);background:rgba(251,191,36,0.08);font-family:inherit;">⚡ Buy Credits (UPI)</button>
+        <a href="/account" id="accountNavLink" class="nav-link" style="color:var(--ink);border:1px solid var(--border);background:rgba(255,255,255,0.04);">Sign In</a>
         <a href="https://github.com/manavaga/ringscout" target="_blank" rel="noopener" class="nav-link" style="color:var(--accent);border:1px solid rgba(16,185,129,0.28);background:var(--accent-soft);">&#9733; Star on GitHub</a>
         <a href="/admin" class="nav-link">Admin</a>
       </nav>
@@ -941,11 +945,12 @@
           </button>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:8px;">
-          <input id="upiExistingKey" class="upi-input" placeholder="Optional existing rk_... API key to top up" />
+        <div id="upiAccountBanner" style="display:none;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:9px;padding:9px 12px;margin-bottom:10px;font-size:0.8rem;color:#d1fae5;"></div>
+        <div id="upiKeyRowWrap" style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:8px;">
+          <input id="upiExistingKey" class="upi-input" placeholder="Optional existing rk_live_... API key to top up" />
           <button type="button" id="checkUpiBalBtn" style="background:var(--surface-2);border:1px solid var(--border);color:var(--ink);border-radius:8px;padding:0 12px;font-size:0.78rem;cursor:pointer;">Check Balance</button>
         </div>
-        <div style="margin-bottom:12px;">
+        <div id="upiGhRowWrap" style="margin-bottom:12px;">
           <input id="upiGhUser" class="upi-input" placeholder="Optional GitHub handle (receipt metadata only)" />
         </div>
 
@@ -1656,29 +1661,80 @@
       upiModal.classList.remove('open');
     }
 
+    let signedInUser = null;
+    let serverRazorpayMode = '';
+
+    async function syncAccountAndClearStaleKey() {
+      try {
+        const hRes = await fetch('/api/health');
+        if (hRes.ok) {
+          const h = await hRes.json();
+          serverRazorpayMode = (h.razorpay_inr && h.razorpay_inr.mode) || '';
+          const storedKey = (localStorage.getItem('ringscout_api_key') || '').trim();
+          const isStaleTestOnLive = serverRazorpayMode === 'live' && storedKey.startsWith('rk_test_');
+          const isStaleLiveOnTest = serverRazorpayMode === 'test' && storedKey.startsWith('rk_live_');
+          if (isStaleTestOnLive || isStaleLiveOnTest) {
+            localStorage.removeItem('ringscout_api_key');
+            if (upiApiKeyInput) upiApiKeyInput.value = '';
+          }
+        }
+      } catch (_e) {}
+
+      try {
+        const aRes = await fetch('/api/account/me', { credentials: 'same-origin' });
+        if (aRes.ok) {
+          const a = await aRes.json();
+          const acctLink = document.getElementById('accountNavLink');
+          const banner = document.getElementById('upiAccountBanner');
+          const keyWrap = document.getElementById('upiKeyRowWrap');
+          if (a.authenticated && a.user) {
+            signedInUser = a.user;
+            if (acctLink) {
+              acctLink.textContent = 'My Account';
+              acctLink.style.borderColor = 'rgba(56,189,248,0.45)';
+              acctLink.style.color = '#38bdf8';
+            }
+            if (banner) {
+              banner.style.display = 'block';
+              banner.textContent = `✓ Signed in as ${a.user.email} — credits go directly into your unified account wallet (works across web & connected AIs).`;
+            }
+            if (keyWrap) keyWrap.style.display = 'none';
+          } else {
+            signedInUser = null;
+            if (banner) banner.style.display = 'none';
+            if (keyWrap) keyWrap.style.display = 'grid';
+          }
+        }
+      } catch (_e) {}
+    }
+
     async function refreshUpiBalance(showPaidToast = false) {
-      const k = (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim();
+      const k = signedInUser ? '' : (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim();
       const balEl = document.getElementById('upiBalanceLine');
-      if (!k) {
+      if (!signedInUser && !k) {
         updateTopbarCreditsBadge(0);
         if (balEl) balEl.textContent = 'Instant Razorpay UPI (GPay, PhonePe, Paytm, BHIM) — auto-refunded if 0 businesses answer.';
         return null;
       }
       try {
+        const hdrs = k ? { 'X-RingScout-Key': k } : {};
         const r = await fetch('/api/v1/inr/credits', {
-          headers: { 'X-RingScout-Key': k },
+          credentials: 'same-origin',
+          headers: hdrs,
         });
         const d = await r.json();
         if (d.found && d.credits_remaining > 0) {
           updateTopbarCreditsBadge(d.credits_remaining);
           if (balEl) balEl.textContent = `Active balance: ${d.credits_remaining} live +91 calls remaining (₹${d.total_paid_inr} total paid).`;
           if (showPaidToast) {
-            showNotice(`✓ UPI payment confirmed — ${d.credits_remaining} live +91 calls active on this browser! Select places below to call.`);
+            showNotice(`✓ UPI payment confirmed — ${d.credits_remaining} live +91 calls active! Select places below to call.`);
           }
           return d;
         } else {
           updateTopbarCreditsBadge(0);
-          if (balEl) balEl.textContent = 'No paid credits on this key yet — select a pack below to top up via UPI.';
+          if (balEl) balEl.textContent = signedInUser
+            ? 'Your account wallet has 0 paid calls left — select a pack below to top up via UPI.'
+            : 'No paid credits on this key yet — select a pack below to top up via UPI.';
           return d;
         }
       } catch (_e) {
@@ -1693,8 +1749,10 @@
         attempts += 1;
         if (attempts > 60) { stopUpiPolling(); return; }
         try {
+          const hdrs = apiKey ? { 'X-RingScout-Key': apiKey } : {};
           const r = await fetch(`/api/v1/inr/credits?order_id=${encodeURIComponent(orderId)}`, {
-            headers: { 'X-RingScout-Key': apiKey },
+            credentials: 'same-origin',
+            headers: hdrs,
           });
           const d = await r.json();
           if (d.found && Number(d.credits_remaining) > prevCredits) {
@@ -1770,10 +1828,11 @@
       try {
         const res = await fetch('/api/v1/inr/topup', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             pack_id: selectedInrPack,
-            existing_api_key: (upiApiKeyInput.value || '').trim(),
+            existing_api_key: signedInUser ? '' : (upiApiKeyInput.value || '').trim(),
             github_username: (document.getElementById('upiGhUser').value || '').trim(),
           }),
         });
@@ -1785,8 +1844,10 @@
           errEl.textContent = data.detail || 'UPI link unavailable right now';
           upiResultBox.appendChild(errEl);
         } else {
-          localStorage.setItem('ringscout_api_key', data.api_key);
-          upiApiKeyInput.value = data.api_key;
+          if (data.api_key) {
+            localStorage.setItem('ringscout_api_key', data.api_key);
+            upiApiKeyInput.value = data.api_key;
+          }
           renderAgentSnippets();
 
           const okEl = document.createElement('div');
@@ -1823,8 +1884,8 @@
       }
     });
 
-    // Hydrate topbar live credits badge on load + handle post-payment `/?paid=1` return
-    (function hydratePaidStatus() {
+    // Hydrate topbar live credits badge on load + clear stale rk_test_ keys + handle post-payment `/?paid=1` return
+    (async function hydratePaidStatus() {
       const urlParams = new URLSearchParams(window.location.search);
       const justPaid = urlParams.get('paid') === '1';
       if (justPaid) {
@@ -1832,7 +1893,8 @@
         const nextUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '') + window.location.hash;
         window.history.replaceState({}, '', nextUrl);
       }
-      refreshUpiBalance(justPaid);
+      await syncAccountAndClearStaleKey();
+      await refreshUpiBalance(justPaid);
     })();
   </script>
 </body>
