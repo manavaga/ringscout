@@ -27,6 +27,9 @@ SECRET_NAME_MAP: dict[str, str] = {
     "RAZORPAY_KEY_ID": "ringscout-razorpay-key-id",
     "RAZORPAY_KEY_SECRET": "ringscout-razorpay-key-secret",
     "RAZORPAY_WEBHOOK_SECRET": "ringscout-razorpay-webhook-secret",
+    "GOOGLE_OAUTH_CLIENT_ID": "ringscout-google-oauth-client-id",
+    "GOOGLE_OAUTH_CLIENT_SECRET": "ringscout-google-oauth-client-secret",
+    "RESEND_API_KEY": "ringscout-resend-api-key",
 }
 
 

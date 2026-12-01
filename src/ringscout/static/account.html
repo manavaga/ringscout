@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>My Account &amp; Wallet — RingScout</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #080b10;
+      --surface: #0f141c;
+      --surface-2: #151c27;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-hi: rgba(16, 185, 129, 0.35);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --accent: #10b981;
+      --accent-2: #38bdf8;
+      --danger: #f87171;
+      --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(16,185,129,0.12), transparent 65%), var(--bg);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+    }
+    header.topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 11, 16, 0.85);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px rgba(16,185,129,0.7);
+    }
+    nav.topnav {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav.topnav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+    }
+    nav.topnav a:hover, nav.topnav a.active {
+      color: var(--text);
+      background: rgba(255,255,255,0.06);
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 32px 20px 72px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 18px;
+    }
+    .card-hero {
+      border-color: var(--border-hi);
+      background: linear-gradient(135deg, rgba(16,185,129,0.09), rgba(15,20,28,0.96) 55%);
+    }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; letter-spacing: -0.03em; }
+    h2 { margin: 0 0 10px; font-size: 1.05rem; letter-spacing: -0.015em; }
+    .sub { margin: 0; color: var(--muted); font-size: 0.9rem; line-height: 1.55; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .kpi {
+      background: rgba(8,11,16,0.65);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi-lbl { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
+    .kpi-val { font-size: 1.55rem; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; }
+    .kpi-val.green { color: var(--accent); }
+    .kpi-val.sky { color: var(--accent-2); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+    .btn-primary { background: var(--accent); color: #04100b; }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-google { background: #ffffff; color: #0f172a; width: 100%; padding: 12px 16px; font-size: 0.94rem; }
+    .btn-secondary { background: var(--surface-2); border-color: rgba(255,255,255,0.14); color: var(--text); }
+    .btn-secondary:hover { border-color: var(--accent); }
+    .btn-danger { background: rgba(248,113,113,0.1); border-color: rgba(248,113,113,0.35); color: #fecaca; padding: 6px 11px; font-size: 0.78rem; }
+    .btn-danger:hover { background: rgba(248,113,113,0.2); }
+    .input-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    input[type="text"], input[type="email"] {
+      flex: 1;
+      min-width: 200px;
+      background: #080c12;
+      border: 1px solid rgba(255,255,255,0.16);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 13px;
+      font-size: 0.9rem;
+      font-family: inherit;
+    }
+    input.mono { font-family: 'JetBrains Mono', monospace; font-size: 0.83rem; }
+    input:focus { outline: none; border-color: var(--accent); }
+    .pack-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .pack-btn {
+      text-align: left;
+      background: #0a0f16;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .pack-btn.selected, .pack-btn:hover { border-color: var(--accent); background: rgba(16,185,129,0.08); }
+    .pack-price { font-size: 1.25rem; font-weight: 800; color: var(--accent); }
+    .pack-sub { font-size: 0.78rem; color: var(--muted); margin-top: 3px; }
+    .msg {
+      margin-top: 12px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      display: none;
+    }
+    .msg.show { display: block; }
+    .msg.ok { background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); color: #a7f3d0; }
+    .msg.err { background: rgba(248,113,113,0.12); border: 1px solid rgba(248,113,113,0.35); color: #fecaca; }
+    .msg.info { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: #bae6fd; }
+    .conn-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      background: #0a0f16;
+      border: 1px solid var(--border);
+      margin-top: 10px;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.84rem; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    code { font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: var(--accent-2); }
+    .hidden { display: none !important; }
+    .divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 18px 0;
+      color: var(--dim);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+    .pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: rgba(16,185,129,0.15);
+      color: #6ee7b7;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-dot"></span>RingScout</a>
+    <nav class="topnav">
+      <a href="/">Home</a>
+      <a href="/developers">Connect AI (MCP)</a>
+      <a href="/account" class="active">My Account</a>
+      <a href="/admin">Admin</a>
+    </nav>
+  </header>
+
+  <main>
+    <div id="loadingBox" class="card">
+      <p class="sub">Loading your RingScout account...</p>
+    </div>
+
+    <!-- SIGNED OUT VIEW -->
+    <section id="signedOutView" class="hidden" style="max-width:520px;margin:18px auto 0;">
+      <div class="card card-hero">
+        <span class="pill">One Wallet &middot; Every AI &amp; Browser</span>
+        <h1 style="margin-top:10px;">Sign in to RingScout</h1>
+        <p class="sub">Keep your prepaid UPI call credits synced across your phone, laptop, ChatGPT, Claude, and Cursor — with zero API keys to copy-paste.</p>
+
+        <div id="googleBtnWrap" style="margin-top:20px;" class="hidden">
+          <a class="btn btn-google" href="/auth/google/start?next=/account">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.2v3.1C3.2 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.2c-.2-.7-.4-1.4-.4-2.2s.1-1.5.4-2.2V6.7H1.2C.4 8.3 0 10.1 0 12s.4 3.7 1.2 5.3l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.7l4 3.1c.9-2.9 3.6-5 6.8-5z"/></svg>
+            Continue with Google
+          </a>
+          <div class="divider">or sign in with email code</div>
+        </div>
+
+        <div style="margin-top:16px;">
+          <label for="loginEmail" style="font-size:0.82rem;color:var(--muted);font-weight:600;">Email Address (passwordless 6-digit code)</label>
+          <div class="input-row">
+            <input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" />
+            <button id="sendOtpBtn" class="btn btn-primary" type="button">Send Code</button>
+          </div>
+        </div>
+
+        <div id="otpVerifyBox" class="hidden" style="margin-top:14px;">
+          <label for="loginOtpCode" style="font-size:0.82rem;color:var(--muted);font-weight:600;">Enter 6-Digit Verification Code</label>
+          <div class="input-row">
+            <input id="loginOtpCode" class="mono" type="text" inputmode="numeric" maxlength="6" placeholder="123456" />
+            <button id="verifyOtpBtn" class="btn btn-primary" type="button">Verify &amp; Sign In</button>
+          </div>
+        </div>
+
+        <div id="authMsg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <h2>Already bought a ₹19 / ₹49 UPI pack earlier?</h2>
+        <p class="sub">Sign in above first, then paste your existing <code>rk_live_...</code> key inside <strong>My Account</strong> to transfer all remaining calls straight into your unified wallet.</p>
+      </div>
+    </section>
+
+    <!-- SIGNED IN VIEW -->
+    <section id="signedInView" class="hidden">
+      <div class="card card-hero">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+          <div>
+            <span class="pill">Unified RingScout Account</span>
+            <h1 id="acctTitle" style="margin-top:8px;">Welcome back</h1>
+            <p id="acctEmail" class="sub"></p>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <a class="btn btn-primary" href="/">Start Calling &rarr;</a>
+            <button id="logoutBtn" class="btn btn-secondary" type="button">Sign Out</button>
+          </div>
+        </div>
+
+        <div class="kpi-row">
+          <div class="kpi">
+            <div class="kpi-lbl">Live +91 Calls Left</div>
+            <div id="kpiRemaining" class="kpi-val green">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">Total Paid (INR)</div>
+            <div id="kpiPaidInr" class="kpi-val">₹0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">Calls Used</div>
+            <div id="kpiUsed" class="kpi-val">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-lbl">Connected AIs</div>
+            <div id="kpiConns" class="kpi-val sky">0</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- BUY UPI CREDITS DIRECTLY INTO ACCOUNT -->
+      <div class="card">
+        <h2>⚡ Top Up Your Account via UPI (GPay / PhonePe / Paytm)</h2>
+        <p class="sub">Credits are added straight to your signed-in account — no API keys needed. Zero-connection auto-refund applies automatically.</p>
+        <div class="pack-grid" id="acctPackGrid">
+          <button type="button" class="pack-btn selected" data-pack="starter_19">
+            <div class="pack-price">₹19</div>
+            <div class="pack-sub">10 live +91 calls &middot; ₹1.90/call</div>
+          </button>
+          <button type="button" class="pack-btn" data-pack="pro_49">
+            <div class="pack-price">₹49</div>
+            <div class="pack-sub">30 live +91 calls &middot; ₹1.63/call</div>
+          </button>
+          <button type="button" class="pack-btn" data-pack="scale_99">
+            <div class="pack-price">₹99</div>
+            <div class="pack-sub">75 live +91 calls &middot; ₹1.32/call</div>
+          </button>
+          <button type="button" class="pack-btn" data-pack="agent_499">
+            <div class="pack-price">₹499</div>
+            <div class="pack-sub">400 live +91 calls &middot; ₹1.25/call</div>
+          </button>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button id="acctBuyUpiBtn" class="btn btn-primary" type="button">Pay via Razorpay UPI &rarr;</button>
+          <span id="acctPollNote" class="sub" style="font-size:0.82rem;"></span>
+        </div>
+        <div id="acctTopupMsg" class="msg"></div>
+      </div>
+
+      <div class="grid-2">
+        <!-- CLAIM EXISTING KEY -->
+        <div class="card">
+          <h2>🔑 Claim an Existing Paid API Key</h2>
+          <p class="sub">Paid before creating an account? Paste your <code>rk_live_...</code> key below to move all remaining calls into this account (one-time atomic transfer).</p>
+          <div class="input-row">
+            <input id="claimKeyInput" class="mono" type="text" placeholder="rk_live_..." />
+            <button id="claimKeyBtn" class="btn btn-secondary" type="button">Transfer Calls</button>
+          </div>
+          <div id="claimMsg" class="msg"></div>
+        </div>
+
+        <!-- CONNECTED AI ASSISTANTS (MCP OAUTH 2.1) -->
+        <div class="card">
+          <h2>🤖 Connected AI Assistants (OAuth 2.1)</h2>
+          <p class="sub">Add <code id="mcpUrlCode"></code> in Claude, ChatGPT, or Cursor. When prompted, click <strong>Sign In &amp; Allow</strong> once — your AI automatically uses this wallet.</p>
+          <div id="connectedAisList" style="margin-top:12px;"></div>
+        </div>
+      </div>
+
+      <!-- PAYMENT RECEIPTS -->
+      <div class="card">
+        <h2>🧾 UPI Payment Receipts</h2>
+        <div id="receiptsWrap">
+          <p class="sub">No account payments yet.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      let selectedPack = 'starter_19';
+      let pollTimer = null;
+      let lastKnownBalance = 0;
+
+      const $ = (id) => document.getElementById(id);
+      const showMsg = (el, text, kind) => {
+        el.textContent = text;
+        el.className = 'msg show ' + (kind || 'info');
+      };
+      const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+      $('mcpUrlCode').textContent = window.location.origin + '/mcp';
+
+      document.querySelectorAll('#acctPackGrid .pack-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#acctPackGrid .pack-btn').forEach((b) => b.classList.remove('selected'));
+          btn.classList.add('selected');
+          selectedPack = btn.getAttribute('data-pack') || 'starter_19';
+        });
+      });
+
+      async function loadAccount() {
+        try {
+          const r = await fetch('/api/account/me', { credentials: 'same-origin' });
+          const data = await r.json();
+          $('loadingBox').classList.add('hidden');
+
+          if (!data.authenticated || !data.user) {
+            $('signedInView').classList.add('hidden');
+            $('signedOutView').classList.remove('hidden');
+            if (data.google_oauth_configured) {
+              $('googleBtnWrap').classList.remove('hidden');
+            }
+            return;
+          }
+
+          $('signedOutView').classList.add('hidden');
+          $('signedInView').classList.remove('hidden');
+
+          const u = data.user;
+          lastKnownBalance = Number(u.credits_remaining || 0);
+          $('acctTitle').textContent = u.name ? ('Hi, ' + u.name) : 'My RingScout Wallet';
+          $('acctEmail').textContent = u.email || '';
+          $('kpiRemaining').textContent = String(lastKnownBalance);
+          $('kpiPaidInr').textContent = '₹' + String(u.total_paid_inr || 0);
+          $('kpiUsed').textContent = String(u.credits_used || 0);
+
+          const conns = data.connected_ais || [];
+          $('kpiConns').textContent = String(conns.length);
+          const listEl = $('connectedAisList');
+          if (!conns.length) {
+            listEl.innerHTML = '<p class="sub" style="font-size:0.84rem;">No AI assistants connected yet. Add <code>' + esc(window.location.origin + '/mcp') + '</code> to Claude or Cursor to connect via 1-click OAuth.</p>';
+          } else {
+            listEl.innerHTML = conns.map((c) => (
+              '<div class="conn-item">' +
+                '<div>' +
+                  '<div style="font-weight:700;font-size:0.9rem;">' + esc(c.client_name) + '</div>' +
+                  '<div style="font-size:0.76rem;color:var(--muted);">Connected ' + esc(c.created_at) + ' &middot; ' + esc(c.scope) + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn btn-danger" data-revoke-id="' + esc(c.connection_id) + '">Disconnect</button>' +
+              '</div>'
+            )).join('');
+            listEl.querySelectorAll('[data-revoke-id]').forEach((btn) => {
+              btn.addEventListener('click', async () => {
+                const cid = btn.getAttribute('data-revoke-id');
+                btn.disabled = true;
+                btn.textContent = 'Disconnecting...';
+                await fetch('/api/account/oauth/revoke', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ connection_id: cid }),
+                });
+                loadAccount();
+              });
+            });
+          }
+
+          const receipts = data.recent_payments || [];
+          if (!receipts.length) {
+            $('receiptsWrap').innerHTML = '<p class="sub">No account UPI payments recorded yet.</p>';
+          } else {
+            $('receiptsWrap').innerHTML = (
+              '<table><thead><tr><th>Date</th><th>Pack</th><th>Paid</th><th>Calls</th><th>Payment ID</th></tr></thead><tbody>' +
+              receipts.map((p) => (
+                '<tr>' +
+                  '<td>' + esc((p.credited_at || '').replace('T', ' ').replace('Z', ' UTC')) + '</td>' +
+                  '<td><code>' + esc(p.pack_id || '—') + '</code></td>' +
+                  '<td style="color:var(--accent);font-weight:700;">₹' + esc(p.amount_inr) + '</td>' +
+                  '<td>+' + esc(p.credits) + ' calls</td>' +
+                  '<td><code>' + esc(p.payment_id || '—') + '</code></td>' +
+                '</tr>'
+              )).join('') +
+              '</tbody></table>'
+            );
+          }
+
+          // Pre-fill stored browser key if present so claiming is 1-click
+          try {
+            const savedKey = localStorage.getItem('ringscout_api_key') || '';
+            if (savedKey.startsWith('rk_live_') && !$('claimKeyInput').value) {
+              $('claimKeyInput').value = savedKey;
+            }
+          } catch (_) {}
+        } catch (err) {
+          $('loadingBox').innerHTML = '<p class="sub" style="color:var(--danger);">Failed to load account: ' + esc(err.message) + '</p>';
+        }
+      }
+
+      $('sendOtpBtn').addEventListener('click', async () => {
+        const email = ($('loginEmail').value || '').trim();
+        const msgEl = $('authMsg');
+        if (!email) { showMsg(msgEl, 'Enter your email address first.', 'err'); return; }
+        $('sendOtpBtn').disabled = true;
+        try {
+          const r = await fetch('/auth/email/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showMsg(msgEl, d.detail || 'Could not send sign-in code.', 'err');
+            return;
+          }
+          $('otpVerifyBox').classList.remove('hidden');
+          if (d.dev_otp) {
+            $('loginOtpCode').value = d.dev_otp;
+            showMsg(msgEl, 'Dev sign-in code ready: ' + d.dev_otp + ' (click Verify & Sign In).', 'info');
+          } else {
+            showMsg(msgEl, 'We sent a 6-digit code to ' + email + '. Enter it below.', 'ok');
+          }
+        } catch (e) {
+          showMsg(msgEl, e.message, 'err');
+        } finally {
+          $('sendOtpBtn').disabled = false;
+        }
+      });
+
+      $('verifyOtpBtn').addEventListener('click', async () => {
+        const email = ($('loginEmail').value || '').trim();
+        const code = ($('loginOtpCode').value || '').trim();
+        const msgEl = $('authMsg');
+        $('verifyOtpBtn').disabled = true;
+        try {
+          const r = await fetch('/auth/email/verify', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, code }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showMsg(msgEl, d.detail || 'Invalid code.', 'err');
+            return;
+          }
+          await loadAccount();
+        } catch (e) {
+          showMsg(msgEl, e.message, 'err');
+        } finally {
+          $('verifyOtpBtn').disabled = false;
+        }
+      });
+
+      $('logoutBtn').addEventListener('click', async () => {
+        await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        window.location.reload();
+      });
+
+      $('claimKeyBtn').addEventListener('click', async () => {
+        const apiKey = ($('claimKeyInput').value || '').trim();
+        const msgEl = $('claimMsg');
+        if (!apiKey) { showMsg(msgEl, 'Paste your rk_live_... API key first.', 'err'); return; }
+        $('claimKeyBtn').disabled = true;
+        try {
+          const r = await fetch('/api/account/claim-key', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ api_key: apiKey }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showMsg(msgEl, d.detail || 'Could not claim API key.', 'err');
+            return;
+          }
+          showMsg(msgEl, d.message || ('Transferred ' + d.credits_transferred + ' calls!'), 'ok');
+          $('claimKeyInput').value = '';
+          try { localStorage.removeItem('ringscout_api_key'); } catch (_) {}
+          await loadAccount();
+        } catch (e) {
+          showMsg(msgEl, e.message, 'err');
+        } finally {
+          $('claimKeyBtn').disabled = false;
+        }
+      });
+
+      $('acctBuyUpiBtn').addEventListener('click', async () => {
+        const msgEl = $('acctTopupMsg');
+        $('acctBuyUpiBtn').disabled = true;
+        try {
+          const r = await fetch('/api/v1/inr/topup', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pack_id: selectedPack }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showMsg(msgEl, d.detail || 'Could not create UPI payment link.', 'err');
+            return;
+          }
+          const safeUpiUrl = (typeof d.upi_payment_url === 'string' && /^https?:\/\//i.test(d.upi_payment_url))
+            ? d.upi_payment_url
+            : '';
+          if (!safeUpiUrl) {
+            showMsg(msgEl, 'Invalid payment link URL returned by server.', 'err');
+            return;
+          }
+          msgEl.innerHTML = 'UPI Link ready: <a href="' + esc(safeUpiUrl) + '" target="_blank" rel="noopener" style="color:#6ee7b7;font-weight:700;">Open Razorpay UPI Checkout (₹' + esc(d.amount_inr) + ') &rarr;</a>';
+          msgEl.className = 'msg show ok';
+          window.open(safeUpiUrl, '_blank', 'noopener');
+          $('acctPollNote').textContent = 'Waiting for UPI confirmation (auto-updating)...';
+          if (pollTimer) clearInterval(pollTimer);
+          const beforeBal = lastKnownBalance;
+          let ticks = 0;
+          pollTimer = setInterval(async () => {
+            ticks += 1;
+            if (ticks > 60) { clearInterval(pollTimer); $('acctPollNote').textContent = ''; return; }
+            const cr = await fetch('/api/account/me', { credentials: 'same-origin' });
+            const cd = await cr.json();
+            if (cd.authenticated && cd.user && Number(cd.user.credits_remaining || 0) > beforeBal) {
+              clearInterval(pollTimer);
+              $('acctPollNote').textContent = '✓ Credits added!';
+              await loadAccount();
+            }
+          }, 3000);
+        } catch (e) {
+          showMsg(msgEl, e.message, 'err');
+        } finally {
+          $('acctBuyUpiBtn').disabled = false;
+        }
+      });
+
+      loadAccount();
+    })();
+  </script>
+</body>
+</html>

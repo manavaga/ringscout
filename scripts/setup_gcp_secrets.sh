@@ -90,12 +90,21 @@ fi
 if [[ -n "${RAZORPAY_WEBHOOK_SECRET:-}" ]]; then
   upsert_secret "ringscout-razorpay-webhook-secret" "${RAZORPAY_WEBHOOK_SECRET}"
 fi
+if [[ -n "${GOOGLE_OAUTH_CLIENT_ID:-}" ]]; then
+  upsert_secret "ringscout-google-oauth-client-id" "${GOOGLE_OAUTH_CLIENT_ID}"
+fi
+if [[ -n "${GOOGLE_OAUTH_CLIENT_SECRET:-}" ]]; then
+  upsert_secret "ringscout-google-oauth-client-secret" "${GOOGLE_OAUTH_CLIENT_SECRET}"
+fi
+if [[ -n "${RESEND_API_KEY:-}" ]]; then
+  upsert_secret "ringscout-resend-api-key" "${RESEND_API_KEY}"
+fi
 
 # Grant Cloud Run default compute service account read access to these secrets
 PROJECT_NUM="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
 SA_EMAIL="${PROJECT_NUM}-compute@developer.gserviceaccount.com"
 
-for s in ringscout-vobiz-auth-id ringscout-vobiz-auth-token ringscout-vobiz-from-number ringscout-admin-passcode ringscout-hmac-secret ringscout-stripe-secret-key ringscout-razorpay-key-id ringscout-razorpay-key-secret ringscout-razorpay-webhook-secret; do
+for s in ringscout-vobiz-auth-id ringscout-vobiz-auth-token ringscout-vobiz-from-number ringscout-admin-passcode ringscout-hmac-secret ringscout-stripe-secret-key ringscout-razorpay-key-id ringscout-razorpay-key-secret ringscout-razorpay-webhook-secret ringscout-google-oauth-client-id ringscout-google-oauth-client-secret ringscout-resend-api-key; do
   if gcloud secrets describe "${s}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
     gcloud secrets add-iam-policy-binding "${s}" \
       --project="${PROJECT_ID}" \

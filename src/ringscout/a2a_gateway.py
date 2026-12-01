@@ -27,6 +27,7 @@ from google.genai import types
 import httpx
 from pydantic import BaseModel, Field
 
+from ringscout.accounts_oauth import ACCOUNT_OAUTH_STORE
 from ringscout.carriers import LiveIndiaPstnAdapter
 from ringscout.cloud_run_bridge import is_bridge_enabled, relay_quest_via_cloud_run
 from ringscout.google_lookup import discover_indian_shops, infer_place_category
@@ -117,6 +118,7 @@ class PaymentSettlement:
     ap2_mandate_sha256: str | None = None
     sandbox: bool = False
     api_key_raw: str | None = field(default=None, repr=False)  # Internal only (Zero-Connection auto-refund; never serialized)
+    oauth_user_id: str | None = field(default=None, repr=False)  # Internal only (Unified Account OAuth wallet refund)
 
 
 class BoundedTaskStore(OrderedDict[str, dict[str, Any]]):
@@ -522,6 +524,17 @@ def _extract_bearer_api_key(auth_header: str | None) -> str | None:
     return None
 
 
+def _extract_bearer_oauth_token(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    raw = auth_header.strip()
+    if raw.lower().startswith("bearer "):
+        tok = raw[7:].strip()
+        if tok.startswith("rs_oat_"):
+            return tok
+    return None
+
+
 async def verify_a2a_payment(
     *,
     resource_url: str,
@@ -547,6 +560,37 @@ async def verify_a2a_payment(
     )
     if mandate_err:
         return None, mandate_err
+
+    # -1. Check MCP OAuth 2.1 Unified User Wallet (`Authorization: Bearer rs_oat_...`)
+    oauth_tok = _extract_bearer_oauth_token(auth_header)
+    if oauth_tok:
+        tok_rec = await ACCOUNT_OAUTH_STORE.verify_access_token(oauth_tok)
+        if not tok_rec:
+            return None, "OAuth access token is invalid, expired, or revoked. Please reconnect RingScout via OAuth."
+        uid = str(tok_rec["user_id"])
+        try:
+            ok, _uacc, wallet_reason = await ACCOUNT_OAUTH_STORE.consume_user_credit(
+                user_id=uid, cost_credits=1
+            )
+        except Exception as exc:
+            logger.warning("OAuth user wallet deduction error: %s", exc)
+            return None, "RingScout account wallet temporarily unavailable (please retry)"
+        if ok:
+            return (
+                PaymentSettlement(
+                    rail="ringscout-oauth-inr-wallet",
+                    charged_usd=round(1.63 / INR_PER_USD_ESTIMATE, 4),
+                    payer=f"oauth:{tok_rec.get('client_name', 'AI Assistant')}",
+                    network="razorpay:inr",
+                    ap2_mandate_id=mandate.mandate_id if mandate else None,
+                    ap2_mandate_sha256=mandate_digest,
+                    sandbox=False,
+                    oauth_user_id=uid,
+                ),
+                "ok",
+            )
+        if force_paid or get_payment_gate_mode() == "required":
+            return None, wallet_reason
 
     # 0. Check Prepaid India INR / UPI Credits (`X-RingScout-Key`, `Authorization: Bearer rk_...`, or `api_key`)
     eff_api_key = (api_key or "").strip() or _extract_bearer_api_key(auth_header)
@@ -939,11 +983,15 @@ def build_agent_card(base_url: str, live_pstn_ready: bool) -> dict[str, Any]:
             "inr_upi_packs": f"{clean_base}/api/v1/inr/packs",
             "inr_upi_topup": f"{clean_base}/api/v1/inr/topup",
             "inr_upi_credits": f"{clean_base}/api/v1/inr/credits",
+            "oauth_protected_resource": f"{clean_base}/.well-known/oauth-protected-resource",
+            "oauth_authorization_server": f"{clean_base}/.well-known/oauth-authorization-server",
+            "account_portal": f"{clean_base}/account",
             "pricing": f"{clean_base}/api/v1/pricing",
         },
         "protocols": [
             "a2a-1.0",
             "mcp-streamable-http",
+            "mcp-oauth-2.1-pkce",
             "chatgpt-openapi-actions-3.1",
             "razorpay-inr-upi",
             "stripe-mpp-1.0",
@@ -1077,6 +1125,13 @@ async def execute_a2a_scout(
                 )
             except Exception as exc:
                 logger.warning("Zero-shop INR credit auto-refund failed: %s", exc)
+        elif settlement.rail == "ringscout-oauth-inr-wallet" and settlement.oauth_user_id:
+            try:
+                credit_refunded, _ = await ACCOUNT_OAUTH_STORE.refund_user_credit(
+                    user_id=settlement.oauth_user_id, amount_credits=1
+                )
+            except Exception as exc:
+                logger.warning("Zero-shop OAuth wallet auto-refund failed: %s", exc)
         return {
             "status": "no_open_shops_found",
             "place_category": disc.place_category.value,
@@ -1243,6 +1298,13 @@ async def execute_a2a_scout(
             )
         except Exception as exc:
             logger.warning("Zero-connection INR credit auto-refund failed: %s", exc)
+    elif connected_count == 0 and settlement.rail == "ringscout-oauth-inr-wallet" and settlement.oauth_user_id:
+        try:
+            credit_refunded, _ = await ACCOUNT_OAUTH_STORE.refund_user_credit(
+                user_id=settlement.oauth_user_id, amount_credits=1
+            )
+        except Exception as exc:
+            logger.warning("Zero-connection OAuth wallet auto-refund failed: %s", exc)
 
     return {
         "quest_id": quest.quest_id,
@@ -2285,17 +2347,43 @@ async def handle_mcp_jsonrpc(
 
         if tool_name == "buy_ringscout_inr_credits":
             try:
+                oauth_uid = ""
+                oauth_email = ""
+                oauth_tok = _extract_bearer_oauth_token(auth_header)
+                if oauth_tok:
+                    tok_rec = await ACCOUNT_OAUTH_STORE.verify_access_token(oauth_tok)
+                    if not tok_rec:
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": "OAuth access token is invalid, expired, or revoked. Reconnect RingScout via OAuth.",
+                                    }
+                                ],
+                                "isError": True,
+                            },
+                        }
+                    oauth_uid = str(tok_rec["user_id"])
+                    u_obj = await ACCOUNT_OAUTH_STORE.get_user(oauth_uid)
+                    oauth_email = str((u_obj or {}).get("email") or "")
+
                 topup = await create_razorpay_upi_topup(
                     pack_id=str(args.get("pack_id") or "pro_49"),
                     base_url=clean_base,
                     existing_api_key=(
-                        str(args.get("existing_api_key") or "").strip() or api_key_header
+                        ""
+                        if oauth_uid
+                        else (str(args.get("existing_api_key") or "").strip() or api_key_header)
                     ),
                     github_username=str(
                         args.get("github_username") or github_username_header or ""
                     ),
                     customer_name=str(args.get("customer_name") or ""),
-                    customer_email=str(args.get("customer_email") or ""),
+                    customer_email=str(args.get("customer_email") or oauth_email),
+                    user_id=oauth_uid,
                 )
                 return {
                     "jsonrpc": "2.0",
@@ -2318,6 +2406,45 @@ async def handle_mcp_jsonrpc(
         if tool_name == "check_ringscout_credits":
             eff_key = str(args.get("api_key") or api_key_header or "").strip() or None
             eff_oid = str(args.get("order_id") or "").strip() or None
+            oauth_tok = _extract_bearer_oauth_token(auth_header)
+            if oauth_tok and not eff_key:
+                tok_rec = await ACCOUNT_OAUTH_STORE.verify_access_token(oauth_tok)
+                if not tok_rec:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "OAuth access token is invalid, expired, or revoked. Reconnect RingScout via OAuth.",
+                                }
+                            ],
+                            "isError": True,
+                        },
+                    }
+                u_obj = await ACCOUNT_OAUTH_STORE.get_user(str(tok_rec["user_id"]))
+                rem = int((u_obj or {}).get("credits_remaining", 0))
+                payload = {
+                    "found": True,
+                    "account_bound": True,
+                    "account_email": (u_obj or {}).get("email"),
+                    "credits_remaining": rem,
+                    "credits_purchased": int((u_obj or {}).get("credits_purchased", 0)),
+                    "credits_used": int((u_obj or {}).get("credits_used", 0)),
+                    "total_paid_inr": int((u_obj or {}).get("total_paid_inr", 0)),
+                    "payment_status": "active" if rem > 0 else "exhausted",
+                    "ready_to_call": rem > 0,
+                    "updated_at": (u_obj or {}).get("updated_at"),
+                }
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                        "isError": False,
+                    },
+                }
             bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key, order_id=eff_oid)
             payload = (
                 {"found": True, **bal}
@@ -2856,7 +2983,12 @@ def build_mcp_server_card(base_url: str, live_pstn_ready: bool = True) -> dict[s
         "authentication": {
             "required": pay_state["gate_mode"] == "required",
             "mode": pay_state["gate_mode"],
-            "schemes": ["none", "razorpay-inr-upi", "x402-eip3009", "stripe-mpp"],
+            "schemes": ["none", "oauth2-pkce", "razorpay-inr-upi", "x402-eip3009", "stripe-mpp"],
+            "oauth2": {
+                "authorizationServerMetadata": f"{clean}/.well-known/oauth-authorization-server",
+                "protectedResourceMetadata": f"{clean}/.well-known/oauth-protected-resource",
+                "registrationEndpoint": f"{clean}/oauth/register",
+            },
         },
         "capabilities": {
             "tools": {"listChanged": False},

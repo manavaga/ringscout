@@ -211,6 +211,54 @@
       </div>
     </section>
 
+    <!-- Founder INR Revenue, Margin & Orders Cockpit -->
+    <section class="card" style="margin-bottom:22px;border-color:#a7f3d0;background:linear-gradient(180deg,#f0fdf4 0%,#ffffff 100%);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <h2 style="margin:0;">💰 Founder INR Revenue, Gross Margin &amp; Razorpay Orders</h2>
+          <p class="sub" id="revBackendMeta" style="margin:4px 0 0;">Live from Cloud Firestore &middot; tracks real ₹ UPI revenue, Vobiz call costs, gross margin, accounts, and OAuth AI connections.</p>
+        </div>
+        <button type="button" class="btn btn-emerald" id="refreshRevBtn" style="padding:7px 14px;font-size:0.8rem;">↻ Refresh Revenue</button>
+      </div>
+      <div class="kpi-row" style="margin:14px 0 14px;">
+        <div class="kpi">
+          <div class="kpi-label">Total ₹ Collected</div>
+          <div class="kpi-val" id="revTotalInr" style="color:#059669;">₹0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Est. Gross Margin</div>
+          <div class="kpi-val" id="revMargin" style="color:#0284c7;">₹0 (0%)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Credits Sold / Left / Used</div>
+          <div class="kpi-val" id="revCredits" style="font-size:1.15rem;padding-top:6px;">0 / 0 / 0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Paid Accounts / Keys</div>
+          <div class="kpi-val" id="revBuyers" style="font-size:1.15rem;padding-top:6px;">0 / 0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Active OAuth AIs</div>
+          <div class="kpi-val" id="revOauthConns">0</div>
+        </div>
+      </div>
+      <div style="max-height:240px;overflow-y:auto;">
+        <table id="revOrdersTable">
+          <thead>
+            <tr>
+              <th>Credited At</th>
+              <th>Recipient</th>
+              <th>Pack</th>
+              <th>Amount (₹)</th>
+              <th>Calls</th>
+              <th>Razorpay Payment ID</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="6" style="color:var(--subtle);">Loading live orders…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="grid-2">
       <!-- Card 1: Anti-Spam DID Pool & PSTN Carrier -->
       <div class="card">
@@ -385,6 +433,59 @@
         document.getElementById('pstnStatusLabel').textContent = p.configured
           ? `✅ ${(p.provider || 'pstn').toUpperCase()} (${cliDisp} · pool: ${p.pool_size || 1})`
           : '⚠️ Not configured yet';
+      }
+
+      const revRes = await fetch('/api/admin/inr-revenue', { headers: headers() });
+      if (revRes.ok) {
+        const rev = await revRes.json();
+        document.getElementById('revTotalInr').textContent = `₹${rev.total_inr_collected || 0}`;
+        document.getElementById('revMargin').textContent = `₹${rev.est_gross_margin_inr || 0} (${rev.est_gross_margin_pct || 0}%)`;
+        document.getElementById('revCredits').textContent = `${rev.credits_sold || 0} / ${rev.credits_remaining || 0} / ${rev.credits_used || 0}`;
+        document.getElementById('revBuyers').textContent = `${rev.paid_accounts || 0} / ${rev.paid_api_keys || 0}`;
+        document.getElementById('revOauthConns').textContent = String(rev.active_oauth_connections || 0);
+        document.getElementById('revBackendMeta').textContent =
+          `Backend: ${String(rev.storage_backend || 'in_memory').toUpperCase()} · Razorpay Mode: ${String(rev.razorpay_mode || '').toUpperCase()} · Est. Vobiz Cost: ₹${rev.est_vobiz_cost_inr || 0} (~₹${rev.est_vobiz_cost_per_call_inr || 0.32}/call) · ${rev.total_orders_paid || 0} paid orders`;
+
+        const rBody = document.querySelector('#revOrdersTable tbody');
+        rBody.textContent = '';
+        const orders = rev.recent_orders || [];
+        if (!orders.length) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 6;
+          td.style.color = 'var(--subtle)';
+          td.textContent = 'No paid Razorpay INR orders recorded yet.';
+          tr.appendChild(td);
+          rBody.appendChild(tr);
+        } else {
+          orders.forEach((o) => {
+            const tr = document.createElement('tr');
+            const vals = [
+              String(o.credited_at || '').replace('T', ' ').replace('Z', ' UTC'),
+              `${o.recipient || '—'} (${o.recipient_type || 'api_key'})`,
+              o.pack_id || '—',
+              `₹${o.amount_inr || 0}`,
+              `+${o.credits || 0}`,
+              o.payment_id || '—',
+            ];
+            vals.forEach((v, idx) => {
+              const td = document.createElement('td');
+              if (idx === 3) {
+                td.style.fontWeight = '700';
+                td.style.color = '#059669';
+              }
+              if (idx === 2 || idx === 5) {
+                const c = document.createElement('code');
+                c.textContent = v;
+                td.appendChild(c);
+              } else {
+                td.textContent = v;
+              }
+              tr.appendChild(td);
+            });
+            rBody.appendChild(tr);
+          });
+        }
       }
 
       const payRes = await fetch('/api/admin/payment-config', { headers: headers() });
@@ -596,6 +697,11 @@
       document.getElementById('stripeSecretInput').value = '';
       toast(`Updated Payment Gate to ${d.gate_mode.toUpperCase()} (Stripe: ${d.stripe_mode}).`);
       loadAll();
+    });
+
+    document.getElementById('refreshRevBtn').addEventListener('click', () => {
+      loadAll();
+      toast('Refreshed live INR revenue & orders.');
     });
 
     loadAll();

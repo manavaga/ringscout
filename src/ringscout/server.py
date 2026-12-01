@@ -22,13 +22,35 @@ import random
 import re
 import time
 from typing import Any, AsyncIterator
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field
+
+from ringscout.accounts_oauth import (
+    ACCOUNT_OAUTH_STORE,
+    OAUTH_STATE_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    build_google_authorize_url,
+    exchange_google_oidc_code,
+    is_dev_email_otp_enabled,
+    is_google_oauth_configured,
+    sign_ephemeral_state,
+    sign_session_cookie,
+    verify_ephemeral_state,
+    verify_session_cookie,
+)
 
 from ringscout.a2a_gateway import (
     A2A_TASK_STORE,
@@ -75,6 +97,7 @@ from ringscout.india_locations import INDIA_CITY_AREAS
 from ringscout.inr_payments import (
     INR_CREDIT_LEDGER,
     INR_CREDIT_PACKS,
+    build_admin_revenue_report,
     create_razorpay_upi_topup,
     get_effective_razorpay_credentials,
     masked_razorpay_status,
@@ -256,6 +279,28 @@ class InrTopupRequest(BaseModel):
     customer_name: str = Field(default="", max_length=60)
     customer_email: str = Field(default="", max_length=80)
     customer_phone: str = Field(default="", max_length=24)
+
+
+class EmailOtpStartRequest(BaseModel):
+    email: str = Field(min_length=4, max_length=180)
+
+
+class EmailOtpVerifyRequest(BaseModel):
+    email: str = Field(min_length=4, max_length=180)
+    code: str = Field(min_length=4, max_length=12)
+
+
+class ClaimApiKeyRequest(BaseModel):
+    api_key: str = Field(min_length=12, max_length=128)
+
+
+class RevokeConnectionRequest(BaseModel):
+    connection_id: str = Field(min_length=4, max_length=64)
+
+
+class OAuthRegisterRequest(BaseModel):
+    client_name: str = Field(default="AI Assistant", max_length=80)
+    redirect_uris: list[str] = Field(min_length=1, max_length=10)
 
 
 class TrafficAnalyticsTracker:
@@ -1044,6 +1089,47 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             detail=f"Caller ID ('{raw_num}') must be a valid Indian +91 DID (or E.164 +number for Twilio).",
         )
 
+    def _is_https_request(request: Request) -> bool:
+        return (
+            request.url.scheme == "https"
+            or (request.headers.get("x-forwarded-proto") or "").strip().lower() == "https"
+        )
+
+    def _safe_relative_next(raw_next: str | None, default: str = "/account") -> str:
+        val = (raw_next or "").strip()
+        if not val or not val.startswith("/") or val.startswith("//") or val.startswith("/\\"):
+            return default
+        if any(c in val for c in ("\r", "\n", "\t")):
+            return default
+        return val[:400]
+
+    def _current_session_user(request: Request) -> dict[str, Any] | None:
+        return verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+
+    def _set_session_cookie(response: Response, request: Request, user: dict[str, Any]) -> None:
+        tok = sign_session_cookie(
+            user_id=str(user["user_id"]),
+            email=str(user["email"]),
+            name=str(user.get("name") or ""),
+        )
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=tok,
+            max_age=SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            path="/",
+        )
+
+    def _extract_oauth_bearer_from_request(request: Request) -> str | None:
+        auth_h = (request.headers.get("authorization") or "").strip()
+        if auth_h.lower().startswith("bearer "):
+            tok = auth_h[7:].strip()
+            if tok.startswith("rs_oat_"):
+                return tok
+        return None
+
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:
         return Response(status_code=204)
@@ -1378,6 +1464,11 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             "payment_gate_mode": pay_status["gate_mode"],
             "stripe_mode": pay_status["stripe_mode"],
             "razorpay_inr": masked_razorpay_status(),
+            "accounts": {
+                "google_oauth_configured": is_google_oauth_configured(),
+                "email_otp_dev_mode": is_dev_email_otp_enabled(),
+                "mcp_oauth2_enabled": True,
+            },
             "retention_policy": {
                 "call_audio_and_transcripts_ttl_seconds": int(manager.retention_ttl_seconds),
                 "operational_logs_retention_days": OPERATIONAL_LOG_RETENTION_DAYS,
@@ -1478,6 +1569,15 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     @app.get("/api/admin/analytics", dependencies=[Depends(verify_admin_passcode)])
     async def get_admin_analytics() -> dict[str, Any]:
         return analytics.snapshot()
+
+    @app.get("/api/admin/inr-revenue", dependencies=[Depends(verify_admin_passcode)])
+    async def get_admin_inr_revenue() -> dict[str, Any]:
+        """Founder revenue, margin, active OAuth AI connections & recent Razorpay orders (Firestore live)."""
+        try:
+            return await build_admin_revenue_report()
+        except Exception as exc:
+            logger.warning("Admin INR revenue report failed: %s", exc)
+            raise HTTPException(status_code=503, detail=f"Revenue ledger temporarily unavailable: {exc}") from exc
 
     @app.get("/api/quests", dependencies=[Depends(verify_admin_passcode)])
     async def list_recent_quests(request: Request) -> dict[str, Any]:
@@ -1826,6 +1926,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                     web_api_key = auth_h[7:].strip()
 
             paid_key_used: str | None = None
+            paid_user_id: str | None = None
             paid_credits_remaining: int | None = None
             if web_api_key:
                 rzp_kid, _, _ = get_effective_razorpay_credentials()
@@ -1843,7 +1944,20 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                     except Exception as exc:
                         logger.warning("Web quest INR credit check skipped (%s)", exc)
 
-            if not paid_key_used and (
+            if not paid_key_used:
+                sess_u = _current_session_user(request)
+                if sess_u and sess_u.get("uid"):
+                    try:
+                        u_ok, u_acc, _ = await ACCOUNT_OAUTH_STORE.consume_user_credit(
+                            user_id=str(sess_u["uid"]), cost_credits=1
+                        )
+                        if u_ok and u_acc is not None:
+                            paid_user_id = str(sess_u["uid"])
+                            paid_credits_remaining = int(u_acc.get("credits_remaining", 0))
+                    except Exception as exc:
+                        logger.warning("Web quest account wallet check skipped (%s)", exc)
+
+            if not paid_key_used and not paid_user_id and (
                 not _check_admin_passcode_value(provided_pass) or not _expected_admin_passcode()
             ):
                 fp = _client_fingerprint(request)
@@ -1859,6 +1973,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                 _PUBLIC_PSTN_BUCKET[fp] = recent_hits
         else:
             paid_key_used = None
+            paid_user_id = None
             paid_credits_remaining = None
 
         try:
@@ -1869,6 +1984,11 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                     await INR_CREDIT_LEDGER.refund_credit(api_key=paid_key_used, amount_credits=1)
                 except Exception as ref_exc:
                     logger.warning("Refund after failed create_quest skipped: %s", ref_exc)
+            elif paid_user_id:
+                try:
+                    await ACCOUNT_OAUTH_STORE.refund_user_credit(user_id=paid_user_id, amount_credits=1)
+                except Exception as ref_exc:
+                    logger.warning("Account wallet refund after failed create_quest skipped: %s", ref_exc)
             raise
         quest.call_plan = heuristic_conversational_call_plan(
             quest.user_goal, quest.preferred_tone, quest.place_category
@@ -1919,8 +2039,10 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                         )
                     )
 
-        if paid_key_used and is_pstn_mode:
-            async def _auto_refund_if_zero_connected(q_ref: QuestSession, key_str: str) -> None:
+        if (paid_key_used or paid_user_id) and is_pstn_mode:
+            async def _auto_refund_if_zero_connected(
+                q_ref: QuestSession, key_str: str | None, uid_str: str | None
+            ) -> None:
                 deadline = time.monotonic() + 185.0
                 while q_ref.status == "running" and time.monotonic() < deadline:
                     await asyncio.sleep(2.0)
@@ -1942,11 +2064,14 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                 )
                 if connected == 0:
                     try:
-                        await INR_CREDIT_LEDGER.refund_credit(api_key=key_str, amount_credits=1)
+                        if key_str:
+                            await INR_CREDIT_LEDGER.refund_credit(api_key=key_str, amount_credits=1)
+                        elif uid_str:
+                            await ACCOUNT_OAUTH_STORE.refund_user_credit(user_id=uid_str, amount_credits=1)
                     except Exception as exc:
                         logger.warning("Web quest auto-refund skipped (%s): %s", q_ref.quest_id, exc)
 
-            asyncio.create_task(_auto_refund_if_zero_connected(quest, paid_key_used))
+            asyncio.create_task(_auto_refund_if_zero_connected(quest, paid_key_used, paid_user_id))
 
         out_payload = _quest_payload(quest, include_token=True)
         if paid_credits_remaining is not None:
@@ -2205,15 +2330,34 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             or (request.headers.get("x-ringscout-key") or "").strip()
             or None
         )
+        bound_uid = ""
+        bound_email = ""
+        oauth_tok = _extract_oauth_bearer_from_request(request)
+        if oauth_tok:
+            tok_rec = await ACCOUNT_OAUTH_STORE.verify_access_token(oauth_tok)
+            if not tok_rec:
+                raise HTTPException(
+                    status_code=401,
+                    detail="OAuth access token is invalid, expired, or revoked.",
+                )
+            bound_uid = str(tok_rec["user_id"])
+            u_obj = await ACCOUNT_OAUTH_STORE.get_user(bound_uid)
+            bound_email = str((u_obj or {}).get("email") or "")
+        elif not existing_key:
+            sess_u = _current_session_user(request)
+            if sess_u and sess_u.get("uid"):
+                bound_uid = str(sess_u["uid"])
+                bound_email = str(sess_u.get("email") or "")
         try:
             return await create_razorpay_upi_topup(
                 pack_id=req.pack_id,
                 base_url=base_url,
-                existing_api_key=existing_key,
+                existing_api_key="" if bound_uid else existing_key,
                 github_username=req.github_username or (request.headers.get("x-github-username") or ""),
                 customer_name=req.customer_name,
-                customer_email=req.customer_email,
+                customer_email=req.customer_email or bound_email,
                 customer_phone=req.customer_phone,
+                user_id=bound_uid,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2234,6 +2378,38 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
             auth_h = (request.headers.get("authorization") or "").strip()
             if auth_h.lower().startswith("bearer ") and auth_h[7:].strip().startswith("rk_"):
                 eff_key = auth_h[7:].strip()
+
+        if not eff_key:
+            oauth_tok = _extract_oauth_bearer_from_request(request)
+            uid_lookup = ""
+            if oauth_tok:
+                tok_rec = await ACCOUNT_OAUTH_STORE.verify_access_token(oauth_tok)
+                if not tok_rec:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="OAuth access token is invalid, expired, or revoked.",
+                    )
+                uid_lookup = str(tok_rec["user_id"])
+            else:
+                sess_u = _current_session_user(request)
+                if sess_u and sess_u.get("uid"):
+                    uid_lookup = str(sess_u["uid"])
+            if uid_lookup:
+                u_obj = await ACCOUNT_OAUTH_STORE.get_user(uid_lookup)
+                rem = int((u_obj or {}).get("credits_remaining", 0))
+                return {
+                    "found": True,
+                    "account_bound": True,
+                    "account_email": (u_obj or {}).get("email"),
+                    "credits_remaining": rem,
+                    "credits_purchased": int((u_obj or {}).get("credits_purchased", 0)),
+                    "credits_used": int((u_obj or {}).get("credits_used", 0)),
+                    "total_paid_inr": int((u_obj or {}).get("total_paid_inr", 0)),
+                    "payment_status": "active" if rem > 0 else "exhausted",
+                    "ready_to_call": rem > 0,
+                    "updated_at": (u_obj or {}).get("updated_at"),
+                }
+
         try:
             bal = await INR_CREDIT_LEDGER.get_balance(api_key=eff_key, order_id=order_id)
         except Exception as exc:
@@ -2296,27 +2472,39 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                 expected_plink = str((order or {}).get("plink_id") or "")
                 if (
                     order
-                    and order.get("key_hash")
+                    and (order.get("user_id") or order.get("key_hash"))
                     and (not expected_plink or expected_plink == plink_id)
                 ):
                     pack = INR_CREDIT_PACKS.get(str(order.get("pack_id") or ""))
                     if pack:
                         c_qty = int(pack["credits"])
                         a_inr = int(pack["amount_inr"])
-                        _, acc = await INR_CREDIT_LEDGER.credit_payment(
-                            payment_id=payment_id,
-                            key_hash=str(order["key_hash"]),
-                            credits=c_qty,
-                            amount_inr=a_inr,
-                            key_masked=str(order.get("key_masked") or "rk_••••"),
-                            github_username=str(order.get("github_username") or ""),
-                            order_id=ref_id,
-                            pack_id=str(pack["pack_id"]),
-                        )
+                        ord_uid = str(order.get("user_id") or "").strip()
+                        if ord_uid:
+                            _, acc = await ACCOUNT_OAUTH_STORE.credit_user_payment(
+                                user_id=ord_uid,
+                                payment_id=payment_id,
+                                order_id=ref_id,
+                                credits=c_qty,
+                                amount_inr=a_inr,
+                                pack_id=str(pack["pack_id"]),
+                            )
+                            key_masked = str(acc.get("email") or f"account:{ord_uid[:10]}")
+                        else:
+                            _, acc = await INR_CREDIT_LEDGER.credit_payment(
+                                payment_id=payment_id,
+                                key_hash=str(order["key_hash"]),
+                                credits=c_qty,
+                                amount_inr=a_inr,
+                                key_masked=str(order.get("key_masked") or "rk_••••"),
+                                github_username=str(order.get("github_username") or ""),
+                                order_id=ref_id,
+                                pack_id=str(pack["pack_id"]),
+                            )
+                            key_masked = str(acc.get("key_masked") or order.get("key_masked") or "rk_••••")
                         verified = True
                         credits_now = int(acc.get("credits_remaining", 0))
                         amount_inr = a_inr
-                        key_masked = str(acc.get("key_masked") or order.get("key_masked") or "rk_••••")
             except Exception as exc:
                 logger.warning("Razorpay callback activation deferred to webhook (%s): %s", ref_id, exc)
 
@@ -3079,6 +3267,539 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     @app.get("/developers", include_in_schema=False)
     async def developers_hub_page() -> FileResponse:
         return FileResponse(STATIC_DIR / "developers.html")
+
+    # --- Passwordless Accounts (Google OIDC + 6-Digit Email OTP) & Customer Portal ---
+
+    _EMAIL_OTP_IP_BUCKET: dict[str, list[float]] = defaultdict(list)
+
+    @app.get("/auth/google/start", include_in_schema=False)
+    async def google_oauth_start(request: Request, next: str = "/account") -> Response:
+        if not is_google_oauth_configured():
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Google Sign-In is not configured yet (set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET). "
+                    "Use 6-digit Email Sign-In on /account or add Google OAuth credentials in GCP Secret Manager."
+                ),
+            )
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        safe_next = _safe_relative_next(next, default="/account")
+        nonce = uuid.uuid4().hex
+        state_tok = sign_ephemeral_state(
+            {"nonce": nonce, "next": safe_next},
+            purpose="google_oauth_state",
+            ttl_sec=600,
+        )
+        auth_url = build_google_authorize_url(base_url=base_url, state=state_tok)
+        resp = RedirectResponse(url=auth_url, status_code=302)
+        resp.set_cookie(
+            key=OAUTH_STATE_COOKIE_NAME,
+            value=nonce,
+            max_age=600,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            path="/",
+        )
+        return resp
+
+    @app.get("/auth/google/callback", include_in_schema=False)
+    async def google_oauth_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+    ) -> Response:
+        if error:
+            return RedirectResponse(url="/account?auth_error=cancelled", status_code=302)
+        parsed_state = verify_ephemeral_state(state, expected_purpose="google_oauth_state")
+        cookie_nonce = (request.cookies.get(OAUTH_STATE_COOKIE_NAME) or "").strip()
+        if (
+            not parsed_state
+            or not cookie_nonce
+            or not hmac.compare_digest(str(parsed_state.get("nonce") or ""), cookie_nonce)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid or expired Google Sign-In state (CSRF check failed).")
+        if not code.strip():
+            raise HTTPException(status_code=400, detail="Missing Google authorization code.")
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        try:
+            g_info = await exchange_google_oidc_code(code=code.strip(), base_url=base_url)
+            user = await ACCOUNT_OAUTH_STORE.get_or_create_user(
+                email=g_info["email"],
+                name=g_info.get("name", ""),
+                picture=g_info.get("picture", ""),
+                auth_provider="google",
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        safe_next = _safe_relative_next(str(parsed_state.get("next") or "/account"), default="/account")
+        resp = RedirectResponse(url=safe_next, status_code=302)
+        resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+        _set_session_cookie(resp, request, user)
+        return resp
+
+    @app.post("/auth/email/start")
+    async def email_otp_start_endpoint(req: EmailOtpStartRequest, request: Request) -> dict[str, Any]:
+        if not is_dev_email_otp_enabled():
+            ip_fp = _client_fingerprint(request)
+            now_ts = time.time()
+            recent = [t for t in _EMAIL_OTP_IP_BUCKET[ip_fp] if now_ts - t < 3600.0]
+            if len(recent) >= 8:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many sign-in code requests from this network. Please wait before trying again.",
+                )
+            recent.append(now_ts)
+            _EMAIL_OTP_IP_BUCKET[ip_fp] = recent
+        try:
+            return await ACCOUNT_OAUTH_STORE.start_email_otp(req.email)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/auth/email/verify")
+    async def email_otp_verify_endpoint(
+        req: EmailOtpVerifyRequest, request: Request
+    ) -> JSONResponse:
+        try:
+            user = await ACCOUNT_OAUTH_STORE.verify_email_otp(email=req.email, code=req.code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+        resp = JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "user": {
+                    "user_id": user["user_id"],
+                    "email": user["email"],
+                    "name": user.get("name") or "",
+                    "credits_remaining": int(user.get("credits_remaining", 0)),
+                    "total_paid_inr": int(user.get("total_paid_inr", 0)),
+                },
+            },
+        )
+        _set_session_cookie(resp, request, user)
+        return resp
+
+    @app.post("/auth/logout")
+    async def auth_logout_endpoint() -> JSONResponse:
+        resp = JSONResponse(status_code=200, content={"ok": True})
+        resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return resp
+
+    @app.get("/api/account/me")
+    async def get_account_me(request: Request) -> dict[str, Any]:
+        sess = _current_session_user(request)
+        google_ready = is_google_oauth_configured()
+        dev_otp = is_dev_email_otp_enabled()
+        if not sess or not sess.get("uid"):
+            return {
+                "authenticated": False,
+                "google_oauth_configured": google_ready,
+                "email_otp_dev_mode": dev_otp,
+                "user": None,
+                "connected_ais": [],
+                "recent_payments": [],
+            }
+        uid = str(sess["uid"])
+        user = await ACCOUNT_OAUTH_STORE.get_user(uid)
+        if not user:
+            user = await ACCOUNT_OAUTH_STORE.get_or_create_user(
+                email=str(sess.get("email") or ""),
+                name=str(sess.get("name") or ""),
+                auth_provider="session",
+            )
+        conns = await ACCOUNT_OAUTH_STORE.list_user_connections(uid)
+        payments = await INR_CREDIT_LEDGER.list_payment_events(user_id=uid, limit=30)
+        return {
+            "authenticated": True,
+            "google_oauth_configured": google_ready,
+            "email_otp_dev_mode": dev_otp,
+            "user": {
+                "user_id": user["user_id"],
+                "email": user["email"],
+                "name": user.get("name") or "",
+                "picture": user.get("picture") or "",
+                "credits_remaining": int(user.get("credits_remaining", 0)),
+                "credits_purchased": int(user.get("credits_purchased", 0)),
+                "credits_used": int(user.get("credits_used", 0)),
+                "total_paid_inr": int(user.get("total_paid_inr", 0)),
+                "created_at": user.get("created_at"),
+                "updated_at": user.get("updated_at"),
+            },
+            "connected_ais": conns,
+            "recent_payments": payments,
+        }
+
+    @app.post("/api/account/claim-key")
+    async def claim_existing_api_key_endpoint(
+        req: ClaimApiKeyRequest, request: Request
+    ) -> dict[str, Any]:
+        sess = _current_session_user(request)
+        if not sess or not sess.get("uid"):
+            raise HTTPException(status_code=401, detail="Sign in first to claim an API key into your account.")
+        uid = str(sess["uid"])
+        ok, transferred, msg = await ACCOUNT_OAUTH_STORE.claim_api_key_into_user(
+            user_id=uid, api_key=req.api_key
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg)
+        user = await ACCOUNT_OAUTH_STORE.get_user(uid)
+        return {
+            "ok": True,
+            "credits_transferred": transferred,
+            "message": msg,
+            "credits_remaining": int((user or {}).get("credits_remaining", 0)),
+        }
+
+    @app.post("/api/account/oauth/revoke")
+    async def revoke_account_oauth_connection(
+        req: RevokeConnectionRequest, request: Request
+    ) -> dict[str, Any]:
+        sess = _current_session_user(request)
+        if not sess or not sess.get("uid"):
+            raise HTTPException(status_code=401, detail="Sign in required.")
+        revoked = await ACCOUNT_OAUTH_STORE.revoke_user_connection(
+            user_id=str(sess["uid"]), connection_id=req.connection_id
+        )
+        return {"ok": True, "revoked": revoked, "connection_id": req.connection_id}
+
+    # --- Official MCP OAuth 2.1 Server (RFC 9728 / RFC 8414 / RFC 7591 / PKCE S256) ---
+
+    @app.get("/.well-known/oauth-protected-resource")
+    @app.get("/.well-known/oauth-protected-resource/mcp")
+    async def oauth_protected_resource_metadata(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        return {
+            "resource": f"{base_url}/mcp",
+            "authorization_servers": [base_url],
+            "scopes_supported": ["scout:call", "wallet:read", "wallet:topup"],
+            "bearer_methods_supported": ["header"],
+            "resource_name": "RingScout — Real-time local voice checks",
+            "resource_documentation": f"{base_url}/developers",
+        }
+
+    @app.get("/.well-known/oauth-authorization-server")
+    async def oauth_authorization_server_metadata(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter).rstrip("/")
+        return {
+            "issuer": base_url,
+            "authorization_endpoint": f"{base_url}/oauth/authorize",
+            "token_endpoint": f"{base_url}/oauth/token",
+            "registration_endpoint": f"{base_url}/oauth/register",
+            "revocation_endpoint": f"{base_url}/oauth/revoke",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["scout:call", "wallet:read", "wallet:topup"],
+        }
+
+    @app.post("/oauth/register")
+    async def oauth_dynamic_client_registration(req: OAuthRegisterRequest) -> JSONResponse:
+        try:
+            client = await ACCOUNT_OAUTH_STORE.register_oauth_client(
+                client_name=req.client_name, redirect_uris=req.redirect_uris
+            )
+            return JSONResponse(status_code=201, content=client)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/oauth/authorize", include_in_schema=False)
+    async def oauth_authorize_get(
+        request: Request,
+        client_id: str = "",
+        redirect_uri: str = "",
+        response_type: str = "code",
+        code_challenge: str = "",
+        code_challenge_method: str = "S256",
+        state: str = "",
+        scope: str = "scout:call wallet:read wallet:topup",
+    ) -> Response:
+        client = await ACCOUNT_OAUTH_STORE.get_oauth_client(client_id)
+        if not client:
+            raise HTTPException(status_code=400, detail="Unknown OAuth client_id (register via POST /oauth/register).")
+        if redirect_uri.strip() not in client["redirect_uris"]:
+            raise HTTPException(status_code=400, detail="redirect_uri does not match registered client redirect_uris.")
+        if response_type.strip() != "code":
+            raise HTTPException(status_code=400, detail="Only response_type='code' is supported.")
+        if code_challenge_method.strip().upper() != "S256" or not code_challenge.strip():
+            raise HTTPException(status_code=400, detail="PKCE S256 code_challenge is required.")
+
+        sess = _current_session_user(request)
+        user_obj = await ACCOUNT_OAUTH_STORE.get_user(str(sess["uid"])) if (sess and sess.get("uid")) else None
+        safe_client = html.escape(client["client_name"])
+        safe_redirect_host = html.escape(redirect_uri.strip())
+        safe_scope = html.escape(scope[:160] or "scout:call wallet:read wallet:topup")
+        safe_cid = html.escape(client["client_id"])
+        safe_ruri = html.escape(redirect_uri.strip())
+        safe_cc = html.escape(code_challenge.strip())
+        safe_ccm = html.escape(code_challenge_method.strip().upper())
+        safe_state = html.escape(state)
+
+        current_rel = f"/oauth/authorize?{request.url.query}"
+        safe_next_q = urlencode({"next": current_rel})
+        google_ready = is_google_oauth_configured()
+        dev_otp = is_dev_email_otp_enabled()
+
+        if user_obj:
+            eff_scope = (scope or "scout:call wallet:read wallet:topup").strip()[:160]
+            csrf_tok = sign_ephemeral_state(
+                {
+                    "uid": user_obj["user_id"],
+                    "client_id": client["client_id"],
+                    "redirect_uri": redirect_uri.strip(),
+                    "code_challenge": code_challenge.strip(),
+                    "state": state,
+                    "scope": eff_scope,
+                },
+                purpose="oauth_consent_csrf",
+                ttl_sec=600,
+            )
+            safe_csrf = html.escape(csrf_tok)
+            safe_email = html.escape(str(user_obj.get("email") or ""))
+            bal = int(user_obj.get("credits_remaining", 0))
+            action_html = f"""
+      <div class="acct-pill">Signed in as <strong>{safe_email}</strong> &middot; ⚡ {bal} Live Calls Left</div>
+      <form method="post" action="/oauth/authorize" style="margin-top:16px;">
+        <input type="hidden" name="csrf_token" value="{safe_csrf}" />
+        <input type="hidden" name="client_id" value="{safe_cid}" />
+        <input type="hidden" name="redirect_uri" value="{safe_ruri}" />
+        <input type="hidden" name="code_challenge" value="{safe_cc}" />
+        <input type="hidden" name="code_challenge_method" value="{safe_ccm}" />
+        <input type="hidden" name="state" value="{safe_state}" />
+        <input type="hidden" name="scope" value="{safe_scope}" />
+        <input type="hidden" name="decision" value="allow" />
+        <button type="submit" class="btn-allow">Allow {safe_client} to Use My RingScout Wallet &rarr;</button>
+      </form>
+      <form method="post" action="/oauth/authorize" style="margin-top:10px;">
+        <input type="hidden" name="csrf_token" value="{safe_csrf}" />
+        <input type="hidden" name="client_id" value="{safe_cid}" />
+        <input type="hidden" name="redirect_uri" value="{safe_ruri}" />
+        <input type="hidden" name="code_challenge" value="{safe_cc}" />
+        <input type="hidden" name="code_challenge_method" value="{safe_ccm}" />
+        <input type="hidden" name="state" value="{safe_state}" />
+        <input type="hidden" name="decision" value="deny" />
+        <button type="submit" class="btn-deny">Cancel / Deny</button>
+      </form>"""
+        else:
+            google_btn = (
+                f'<a class="btn-google" href="/auth/google/start?{safe_next_q}">Continue with Google</a>'
+                if google_ready
+                else ""
+            )
+            action_html = f"""
+      <div class="signin-box">
+        <p style="margin:0 0 12px;color:#cbd5e1;font-size:0.88rem;">Sign in once to connect <strong>{safe_client}</strong> to your unified RingScout wallet (zero API keys to copy-paste).</p>
+        {google_btn}
+        <div class="otp-row" style="margin-top:10px;">
+          <input id="oaEmail" type="email" placeholder="you@example.com" />
+          <button id="oaSendBtn" type="button" class="btn-secondary">Send 6-Digit Code</button>
+        </div>
+        <div id="oaCodeWrap" class="otp-row" style="margin-top:10px;display:none;">
+          <input id="oaCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" />
+          <button id="oaVerifyBtn" type="button" class="btn-allow" style="width:auto;padding:10px 16px;">Verify &amp; Continue</button>
+        </div>
+        <div id="oaMsg" style="margin-top:8px;font-size:0.82rem;color:#38bdf8;"></div>
+      </div>
+      <script>
+        (function() {{
+          const sendBtn = document.getElementById('oaSendBtn');
+          const verBtn = document.getElementById('oaVerifyBtn');
+          const msg = document.getElementById('oaMsg');
+          if (sendBtn) sendBtn.addEventListener('click', async () => {{
+            const email = (document.getElementById('oaEmail').value || '').trim();
+            msg.textContent = 'Sending code...';
+            try {{
+              const r = await fetch('/auth/email/start', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email}})}});
+              const d = await r.json();
+              if (!r.ok) {{ msg.textContent = d.detail || 'Could not send code'; return; }}
+              document.getElementById('oaCodeWrap').style.display = 'flex';
+              msg.textContent = d.dev_otp ? ('Dev code: ' + d.dev_otp) : 'Check your email for the 6-digit code.';
+            }} catch (e) {{ msg.textContent = e.message; }}
+          }});
+          if (verBtn) verBtn.addEventListener('click', async () => {{
+            const email = (document.getElementById('oaEmail').value || '').trim();
+            const code = (document.getElementById('oaCode').value || '').trim();
+            msg.textContent = 'Verifying...';
+            try {{
+              const r = await fetch('/auth/email/verify', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email, code}})}});
+              const d = await r.json();
+              if (!r.ok) {{ msg.textContent = d.detail || 'Invalid code'; return; }}
+              window.location.reload();
+            }} catch (e) {{ msg.textContent = e.message; }}
+          }});
+        }})();
+      </script>"""
+
+        page_html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connect {safe_client} — RingScout</title>
+  <style>
+    * {{ box-sizing:border-box; }}
+    body {{ background:#090c10; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; margin:0; padding:42px 18px; }}
+    main {{ max-width:480px; margin:0 auto; background:#11161d; border:1px solid rgba(255,255,255,0.1); border-radius:16px; padding:28px; box-shadow:0 24px 60px rgba(0,0,0,0.45); }}
+    .brand {{ font-size:0.82rem; font-weight:700; color:#10b981; letter-spacing:0.06em; text-transform:uppercase; margin-bottom:10px; }}
+    h1 {{ margin:0 0 8px; font-size:1.45rem; }}
+    .sub {{ margin:0 0 18px; color:#94a3b8; font-size:0.9rem; line-height:1.5; }}
+    .perm-list {{ background:#0b1118; border:1px solid rgba(255,255,255,0.08); border-radius:12px; padding:14px 16px; margin-bottom:16px; }}
+    .perm-list li {{ color:#cbd5e1; font-size:0.86rem; margin:6px 0; }}
+    .acct-pill {{ background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.28); color:#d1fae5; border-radius:10px; padding:10px 12px; font-size:0.85rem; }}
+    .btn-allow {{ width:100%; background:#10b981; color:#04100b; border:none; border-radius:10px; padding:12px 16px; font-weight:700; font-size:0.94rem; cursor:pointer; }}
+    .btn-deny {{ width:100%; background:transparent; color:#94a3b8; border:1px solid rgba(255,255,255,0.14); border-radius:10px; padding:10px 14px; font-weight:600; font-size:0.88rem; cursor:pointer; }}
+    .btn-google {{ display:block; text-align:center; width:100%; background:#ffffff; color:#0f172a; text-decoration:none; border-radius:10px; padding:11px 16px; font-weight:700; font-size:0.92rem; }}
+    .btn-secondary {{ background:#16202c; border:1px solid rgba(255,255,255,0.16); color:#f1f5f9; border-radius:9px; padding:10px 14px; font-weight:600; font-size:0.84rem; cursor:pointer; white-space:nowrap; }}
+    .otp-row {{ display:flex; gap:8px; }}
+    .otp-row input {{ flex:1; background:#0b1118; border:1px solid rgba(255,255,255,0.16); color:#f8fafc; border-radius:9px; padding:10px 12px; font-size:0.88rem; }}
+    .foot {{ margin-top:16px; font-size:0.76rem; color:#64748b; word-break:break-all; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">RingScout &middot; MCP OAuth 2.1</div>
+    <h1>Connect {safe_client}</h1>
+    <p class="sub"><strong>{safe_client}</strong> wants to connect to your RingScout account so it can make real +91 phone calls using your unified INR wallet.</p>
+    <div class="perm-list">
+      <div style="font-size:0.78rem;color:#94a3b8;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Requested Permissions ({safe_scope})</div>
+      <ul style="margin:6px 0 0;padding-left:18px;">
+        <li>Place live +91 Google Maps voice checks (with zero-connection auto-refund)</li>
+        <li>Read your remaining RingScout call balance</li>
+        <li>Generate UPI top-up links that credit your account directly</li>
+      </ul>
+    </div>
+    {action_html}
+    <div class="foot">Redirecting back to: <code>{safe_redirect_host}</code> &middot; You can disconnect anytime at <a href="/account" style="color:#38bdf8;">/account</a>.{" &middot; Dev OTP enabled" if dev_otp else ""}</div>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(
+            content=page_html,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "frame-ancestors 'none'",
+            },
+        )
+
+    @app.post("/oauth/authorize", include_in_schema=False)
+    async def oauth_authorize_post(request: Request) -> Response:
+        sess = _current_session_user(request)
+        if not sess or not sess.get("uid"):
+            raise HTTPException(status_code=401, detail="Sign in required to authorize OAuth access.")
+        form_data = await _parse_webhook_body(request)
+        csrf_tok = str(form_data.get("csrf_token") or "").strip()
+        client_id = str(form_data.get("client_id") or "").strip()
+        redirect_uri = str(form_data.get("redirect_uri") or "").strip()
+        code_challenge = str(form_data.get("code_challenge") or "").strip()
+        code_challenge_method = str(form_data.get("code_challenge_method") or "S256").strip().upper()
+        state = str(form_data.get("state") or "")
+        scope = str(form_data.get("scope") or "scout:call wallet:read wallet:topup").strip()[:160]
+        decision = str(form_data.get("decision") or "deny").strip().lower()
+
+        verified_csrf = verify_ephemeral_state(csrf_tok, expected_purpose="oauth_consent_csrf")
+        if (
+            not verified_csrf
+            or str(verified_csrf.get("uid") or "") != str(sess["uid"])
+            or str(verified_csrf.get("client_id") or "") != client_id
+            or str(verified_csrf.get("redirect_uri") or "") != redirect_uri
+            or str(verified_csrf.get("code_challenge") or "") != code_challenge
+            or str(verified_csrf.get("state") or "") != state
+            or (
+                decision == "allow"
+                and str(verified_csrf.get("scope") or "") != scope
+            )
+        ):
+            raise HTTPException(status_code=400, detail="Invalid or expired OAuth consent token (CSRF check failed).")
+
+        client = await ACCOUNT_OAUTH_STORE.get_oauth_client(client_id)
+        if not client or redirect_uri not in client["redirect_uris"]:
+            raise HTTPException(status_code=400, detail="OAuth client_id or redirect_uri mismatch.")
+
+        sep = "&" if "?" in redirect_uri else "?"
+        if decision != "allow":
+            q = urlencode({k: v for k, v in [("error", "access_denied"), ("state", state)] if v})
+            return RedirectResponse(url=f"{redirect_uri}{sep}{q}", status_code=302)
+
+        try:
+            code = await ACCOUNT_OAUTH_STORE.create_authorization_code(
+                user_id=str(sess["uid"]),
+                client_id=client["client_id"],
+                client_name=client["client_name"],
+                redirect_uri=redirect_uri,
+                code_challenge=code_challenge,
+                code_challenge_method=code_challenge_method,
+                scope=scope,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        q = urlencode({k: v for k, v in [("code", code), ("state", state)] if v})
+        return RedirectResponse(url=f"{redirect_uri}{sep}{q}", status_code=302)
+
+    @app.post("/oauth/token")
+    async def oauth_token_endpoint(request: Request) -> JSONResponse:
+        body = await _parse_webhook_body(request)
+        grant_type = str(body.get("grant_type") or "").strip()
+        client_id = str(body.get("client_id") or "").strip()
+        try:
+            if grant_type == "authorization_code":
+                tok = await ACCOUNT_OAUTH_STORE.exchange_authorization_code(
+                    code=str(body.get("code") or "").strip(),
+                    client_id=client_id,
+                    redirect_uri=str(body.get("redirect_uri") or "").strip(),
+                    code_verifier=str(body.get("code_verifier") or "").strip(),
+                )
+            elif grant_type == "refresh_token":
+                tok = await ACCOUNT_OAUTH_STORE.exchange_refresh_token(
+                    refresh_token=str(body.get("refresh_token") or "").strip(),
+                    client_id=client_id,
+                )
+            else:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "unsupported_grant_type",
+                        "error_description": "Use grant_type='authorization_code' or 'refresh_token'.",
+                    },
+                    headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+                )
+            return JSONResponse(
+                status_code=200,
+                content=tok,
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+        except PermissionError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_grant", "error_description": str(exc)},
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+
+    @app.post("/oauth/revoke")
+    async def oauth_revoke_endpoint(request: Request) -> JSONResponse:
+        body = await _parse_webhook_body(request)
+        token_raw = str(body.get("token") or "").strip()
+        revoked = await ACCOUNT_OAUTH_STORE.revoke_token_raw(token_raw)
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "revoked": revoked},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/account", include_in_schema=False)
+    async def customer_account_portal_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "account.html")
 
     @app.get("/admin", include_in_schema=False)
     async def admin_operator_page() -> FileResponse:
