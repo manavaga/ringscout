@@ -3681,10 +3681,25 @@ def test_v4_accounts_email_otp_key_claim_oauth21_pkce_and_admin_revenue(
         )
         assert revoked_call.json()["result"]["isError"] is True
 
-        # 8. Human UI HTML Smoke Checks across /, /account, /admin
-        assert "syncAccountAndClearStaleKey" in client.get("/").text
-        assert "claimKeyInput" in client.get("/account").text
-        assert "revTotalInr" in client.get("/admin").text
+        # 8. Human + AI-First UI/UX Smoke Checks across /, /developers, /account, /admin
+        home_v5 = client.get("/").text
+        assert "syncAccountAndClearStaleKey" in home_v5
+        assert "Give your AI a real +91 phone line" in home_v5
+        assert "aiConnectTabs" in home_v5
+        assert "modalSendOtpBtn" in home_v5
+        # Verify confusing legacy payment clutter is GONE from checkout modal!
+        assert "Optional GitHub handle" not in home_v5
+        assert "Check Balance" not in home_v5
+        assert "upiExistingKey" not in home_v5
+        devs_v5 = client.get("/developers").text
+        assert "MCP OAuth 2.1" in devs_v5
+        assert "devToAdmin" not in devs_v5
+        acct_v5 = client.get("/account").text
+        assert "claimKeyInput" in acct_v5
+        assert "copyAcctMcpBtn" in acct_v5
+        adm_v5 = client.get("/admin").text
+        assert "revTotalInr" in adm_v5
+        assert "authReadinessMeta" in adm_v5
     finally:
         INR_CREDIT_LEDGER.reset_for_tests()
         ACCOUNT_OAUTH_STORE.reset_for_tests()

@@ -751,6 +751,83 @@
     }
     .upi-copy-mini:hover { border-color: var(--accent); color: var(--accent); }
 
+    .ai-connect-card {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(17, 22, 29, 0.96) 55%);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .ai-connect-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .ai-connect-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ai-tab-btn {
+      background: rgba(9, 12, 16, 0.7);
+      border: 1px solid var(--border);
+      color: var(--ink-muted);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .ai-tab-btn.active {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: var(--accent);
+      color: #6ee7b7;
+    }
+    .ai-url-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #070a0f;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin-bottom: 10px;
+    }
+    .ai-url-row code {
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--cyan);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ai-steps-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.82rem;
+      color: var(--ink-muted);
+      line-height: 1.65;
+    }
+    .ai-steps-list strong { color: var(--ink); }
+    .section-eyebrow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin: 0 0 10px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-subtle);
+    }
+
     @media (max-width: 640px) {
       .topbar-inner { height: auto; padding: 12px 16px; flex-wrap: wrap; }
       .controls-bar { flex-direction: column; align-items: stretch; }
@@ -773,21 +850,53 @@
         </span>
       </div>
       <nav class="nav-links">
-        <a href="/dashboard" class="nav-link">Dashboard</a>
-        <a href="/developers" class="nav-link">MCP</a>
-        <button type="button" id="openUpiModalBtn" class="nav-link" style="cursor:pointer;color:#fbbf24;border:1px solid rgba(251,191,36,0.32);background:rgba(251,191,36,0.08);font-family:inherit;">⚡ Buy Credits (UPI)</button>
+        <a href="/developers" class="nav-link">Docs &amp; API</a>
+        <a href="/dashboard" class="nav-link">Live Feed</a>
+        <button type="button" id="openUpiModalBtn" class="nav-link" style="cursor:pointer;color:#fbbf24;border:1px solid rgba(251,191,36,0.32);background:rgba(251,191,36,0.08);font-family:inherit;">⚡ Buy Credits</button>
         <a href="/account" id="accountNavLink" class="nav-link" style="color:var(--ink);border:1px solid var(--border);background:rgba(255,255,255,0.04);">Sign In</a>
         <a href="https://github.com/manavaga/ringscout" target="_blank" rel="noopener" class="nav-link" style="color:var(--accent);border:1px solid rgba(16,185,129,0.28);background:var(--accent-soft);">&#9733; Star on GitHub</a>
-        <a href="/admin" class="nav-link">Admin</a>
       </nav>
     </div>
   </header>
 
   <main class="main">
     <section class="hero">
-      <h1>Real-time local voice checks</h1>
-      <p>RingScout finds local businesses on Google Maps in India and calls up to five in parallel in Indian English, Hindi, or Hinglish to verify availability, wait times, and ₹ prices right now.</p>
+      <h1>Give your AI a real +91 phone line</h1>
+      <p>Connect Claude, ChatGPT, Cursor, or Gemini via MCP to call open Google Maps businesses in India in Indian English, Hindi, or Hinglish — or run a live call yourself right below.</p>
     </section>
+
+    <!-- AI-First Quick-Connect Card (15-second onboarding for Claude, ChatGPT, Cursor, Gemini) -->
+    <section class="ai-connect-card" aria-label="Connect Your AI Assistant">
+      <div class="ai-connect-top">
+        <div>
+          <div style="font-size:0.74rem;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#6ee7b7;">AI-First Setup &middot; Zero API Keys Needed</div>
+          <div style="font-size:0.98rem;font-weight:700;margin-top:2px;">Load RingScout into your AI in 15 seconds</div>
+        </div>
+        <div class="ai-connect-tabs" id="aiConnectTabs">
+          <button type="button" class="ai-tab-btn active" data-ai="claude">Claude</button>
+          <button type="button" class="ai-tab-btn" data-ai="chatgpt">ChatGPT</button>
+          <button type="button" class="ai-tab-btn" data-ai="cursor">Cursor / Windsurf</button>
+          <button type="button" class="ai-tab-btn" data-ai="gemini">Gemini / A2A</button>
+        </div>
+      </div>
+
+      <div class="ai-url-row">
+        <code id="aiEndpointDisplay">https://ringscout-hom7ntreuq-uc.a.run.app/mcp</code>
+        <button type="button" id="aiCopyEndpointBtn" class="upi-copy-mini" style="background:var(--accent);color:#04100b;border-color:var(--accent);">Copy URL</button>
+      </div>
+
+      <ol class="ai-steps-list" id="aiStepsList"></ol>
+
+      <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.76rem;color:var(--ink-subtle);">
+        <span>✓ OAuth 2.1 Sign In &amp; Allow &middot; ✓ Shared ₹19 UPI Wallet &middot; ✓ Auto-refund if 0 shops answer</span>
+        <a href="/developers" style="color:var(--cyan);text-decoration:none;font-weight:600;">Full API, x402 ($0.05 USDC) &amp; Sandbox &rarr;</a>
+      </div>
+    </section>
+
+    <div class="section-eyebrow">
+      <span>Try a Live +91 Call Yourself &middot; Human Mode</span>
+      <span style="text-transform:none;letter-spacing:0;font-weight:500;">Test real Google Maps calling right here in your browser</span>
+    </div>
 
     <section class="command-card" aria-label="Voice Search Composer">
       <div class="intent-bar" id="intentBar">
@@ -906,71 +1015,75 @@
         <a href="/terms" style="color:var(--ink-muted);text-decoration:underline;">Terms &amp; Conditions</a>
         <a href="/refund-policy" style="color:var(--ink-muted);text-decoration:underline;">Refund &amp; Cancellation Policy</a>
         <a href="/contact" style="color:var(--ink-muted);text-decoration:underline;">Contact Us</a>
+        <a href="/admin" style="color:var(--ink-subtle);text-decoration:none;margin-left:auto;">Founder Console</a>
       </div>
     </footer>
   </main>
 
   <div class="upi-modal-backdrop" id="upiModal" role="dialog" aria-modal="true" aria-labelledby="upiModalTitle">
     <div class="upi-modal">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;">
         <div>
-          <h2 id="upiModalTitle" style="margin:0;font-size:1.15rem;">⚡ RingScout INR Credits (UPI)</h2>
-          <p id="upiBalanceLine" style="margin:4px 0 0;font-size:0.8rem;color:var(--ink-muted);">Instant Razorpay UPI (GPay, PhonePe, Paytm, BHIM) — auto-refunded if 0 businesses answer.</p>
+          <h2 id="upiModalTitle" style="margin:0;font-size:1.15rem;">⚡ Top Up RingScout Wallet (UPI)</h2>
+          <p id="upiBalanceLine" style="margin:4px 0 0;font-size:0.82rem;color:var(--ink-muted);">1 credit = 1 voice check (up to 5 places). Auto-refunded if 0 answer.</p>
         </div>
         <button type="button" id="closeUpiModalBtn" style="background:transparent;border:1px solid var(--border);color:var(--ink-muted);border-radius:8px;padding:4px 10px;cursor:pointer;">✕</button>
       </div>
 
-      <div class="upi-tabs">
-        <button type="button" class="upi-tab-btn active" id="upiTabBuyBtn">Buy / Top Up (UPI)</button>
-        <button type="button" class="upi-tab-btn" id="upiTabAgentsBtn">Use in Claude / ChatGPT / Cursor</button>
+      <!-- STATE 1: Signed Out -> Sign In First so we ALWAYS know your balance -->
+      <div id="upiAuthGate" style="display:none;">
+        <div style="background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28);border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:0.83rem;color:#e0f2fe;line-height:1.55;">
+          <strong>Sign in once (no password needed)</strong> so your UPI credits automatically stay synced across this browser, your phone, Claude, ChatGPT, and Cursor.
+        </div>
+
+        <div id="modalGoogleWrap" style="display:none;margin-bottom:12px;">
+          <a href="/auth/google/start?next=/" style="display:block;text-align:center;width:100%;background:#ffffff;color:#0f172a;text-decoration:none;font-weight:700;font-size:0.9rem;padding:11px 14px;border-radius:10px;">Continue with Google</a>
+          <div style="text-align:center;font-size:0.74rem;color:var(--ink-subtle);margin:10px 0;">or sign in with a 6-digit email code</div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <input id="modalLoginEmail" class="upi-input" type="email" placeholder="Enter your email address" autocomplete="email" />
+          <button type="button" id="modalSendOtpBtn" class="btn btn-call" style="white-space:nowrap;padding:0 14px;height:38px;font-size:0.82rem;">Send Code</button>
+        </div>
+
+        <div id="modalOtpRow" style="display:none;gap:8px;margin-bottom:10px;">
+          <input id="modalLoginOtp" class="upi-input" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" />
+          <button type="button" id="modalVerifyOtpBtn" class="btn btn-call" style="white-space:nowrap;padding:0 14px;height:38px;font-size:0.82rem;">Verify &amp; Continue</button>
+        </div>
+
+        <div id="modalAuthMsg" style="font-size:0.8rem;color:var(--cyan);min-height:18px;"></div>
       </div>
 
-      <div id="upiBuyPane">
+      <!-- STATE 2: Signed In -> Live Balance + Pick Pack + 1 Pay Button -->
+      <div id="upiBuyPane" style="display:none;">
+        <div id="upiAccountBanner" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:10px;padding:10px 13px;margin-bottom:12px;font-size:0.83rem;color:#d1fae5;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"></div>
+
         <div class="upi-packs-grid">
-          <button type="button" class="upi-pack-btn" data-pack="starter_19">
+          <button type="button" class="upi-pack-btn" data-pack="starter_19" data-price="19">
             <div class="upi-pack-price">₹19</div>
             <div class="upi-pack-meta">10 live +91 calls · ₹1.90/call</div>
           </button>
-          <button type="button" class="upi-pack-btn selected" data-pack="pro_49">
+          <button type="button" class="upi-pack-btn selected" data-pack="pro_49" data-price="49">
             <div class="upi-pack-price">₹49 <span style="font-size:0.68rem;background:rgba(16,185,129,0.2);padding:2px 6px;border-radius:99px;vertical-align:middle;">POPULAR</span></div>
             <div class="upi-pack-meta">30 live +91 calls · ₹1.63/call</div>
           </button>
-          <button type="button" class="upi-pack-btn" data-pack="scale_99">
+          <button type="button" class="upi-pack-btn" data-pack="scale_99" data-price="99">
             <div class="upi-pack-price">₹99</div>
             <div class="upi-pack-meta">75 live +91 calls · ₹1.32/call</div>
           </button>
-          <button type="button" class="upi-pack-btn" data-pack="agent_499">
+          <button type="button" class="upi-pack-btn" data-pack="agent_499" data-price="499">
             <div class="upi-pack-price">₹499</div>
             <div class="upi-pack-meta">400 live +91 calls · ₹1.25/call</div>
           </button>
         </div>
 
-        <div id="upiAccountBanner" style="display:none;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);border-radius:9px;padding:9px 12px;margin-bottom:10px;font-size:0.8rem;color:#d1fae5;"></div>
-        <div id="upiKeyRowWrap" style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:8px;">
-          <input id="upiExistingKey" class="upi-input" placeholder="Optional existing rk_live_... API key to top up" />
-          <button type="button" id="checkUpiBalBtn" style="background:var(--surface-2);border:1px solid var(--border);color:var(--ink);border-radius:8px;padding:0 12px;font-size:0.78rem;cursor:pointer;">Check Balance</button>
-        </div>
-        <div id="upiGhRowWrap" style="margin-bottom:12px;">
-          <input id="upiGhUser" class="upi-input" placeholder="Optional GitHub handle (receipt metadata only)" />
-        </div>
-
-        <button type="button" id="createUpiLinkBtn" class="btn btn-call" style="width:100%;justify-content:center;padding:11px 16px;font-size:0.9rem;">Generate UPI Payment Link &rarr;</button>
+        <button type="button" id="createUpiLinkBtn" class="btn btn-call" style="width:100%;justify-content:center;padding:12px 16px;font-size:0.93rem;">Pay ₹49 via UPI (GPay / PhonePe / Paytm) &rarr;</button>
         <div class="upi-result-box" id="upiResultBox"></div>
-      </div>
 
-      <div id="upiAgentsPane" style="display:none;">
-        <p style="margin:0 0 10px;font-size:0.82rem;color:var(--ink-muted);line-height:1.5;">
-          Plug your prepaid key once into <strong>Claude, Cursor, Windsurf, or ChatGPT</strong> so every future chat automatically uses your live +91 credits without re-entering a key:
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="upi-copy-mini" id="copyFullKeyBtn">Copy API Key</button>
-          <button type="button" class="upi-copy-mini" id="copyMcpCfgBtn">Copy Claude / Cursor mcp.json</button>
-          <button type="button" class="upi-copy-mini" id="copyChatPromptBtn">Copy ChatGPT / Gemini Prompt</button>
+        <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--ink-subtle);">
+          <span>Auto-refunded if 0 businesses answer</span>
+          <a href="/account" style="color:var(--ink-muted);text-decoration:underline;">Receipts &amp; legacy key transfer &rarr;</a>
         </div>
-        <div style="font-size:0.76rem;color:var(--ink-subtle);margin-top:8px;">Claude Desktop / Cursor MCP Config (permanent cross-chat header):</div>
-        <pre class="upi-code-block" id="agentMcpSnippet"></pre>
-        <div style="font-size:0.76rem;color:var(--ink-subtle);">REST API / Autonomous Agent (`POST /api/v1/x402/scout`):</div>
-        <pre class="upi-code-block" id="agentCurlSnippet"></pre>
       </div>
     </div>
   </div>
@@ -1586,21 +1699,107 @@
 
     init();
 
-    // --- India INR / UPI Prepaid Credits Modal + Topbar Balance + Agent Setup ---
+    // --- AI-First Quick-Connect Card (Claude, ChatGPT, Cursor, Gemini) ---
+    (function initAiQuickConnect() {
+      const origin = window.location.origin;
+      const guides = {
+        claude: {
+          copyText: `${origin}/mcp`,
+          copyLabel: 'Copy MCP URL',
+          steps: [
+            'In <strong>Claude (claude.ai or Desktop)</strong>, open <strong>Settings → Connectors → Add custom connector</strong>.',
+            'Paste the URL above and click <strong>Connect</strong>.',
+            'Click <strong>Sign In &amp; Allow</strong> once — Claude now uses your RingScout wallet with zero API keys.'
+          ]
+        },
+        chatgpt: {
+          copyText: `${origin}/openapi-actions.json`,
+          copyLabel: 'Copy OpenAPI URL',
+          steps: [
+            'In <strong>ChatGPT</strong>, open <strong>Create a GPT → Configure → Actions → Import from URL</strong> (or paste <code>/mcp</code> in Dev Mode).',
+            'Paste the URL above to load RingScout&rsquo;s live Indian voice-calling tools.',
+            'Ask ChatGPT: <em>&ldquo;Call 3 hotels in Bandra West and check tonight&rsquo;s tariff in ₹&rdquo;</em>.'
+          ]
+        },
+        cursor: {
+          copyText: JSON.stringify({ mcpServers: { ringscout: { url: `${origin}/mcp` } } }, null, 2),
+          displayUrl: `${origin}/mcp`,
+          copyLabel: 'Copy mcp.json',
+          steps: [
+            'In <strong>Cursor / Windsurf</strong>, open <strong>Settings → MCP → Add new MCP Server</strong>.',
+            'Click <strong>Copy mcp.json</strong> above and paste it into your MCP config.',
+            'Approve <strong>Sign In &amp; Allow</strong> in your browser once — every chat shares your wallet.'
+          ]
+        },
+        gemini: {
+          copyText: `${origin}/.well-known/agent-card.json`,
+          copyLabel: 'Copy Agent Card URL',
+          steps: [
+            'Works natively with <strong>Google A2A v1.0</strong> (<code>/a2a</code>) and <strong>Gemini CLI MCP</strong> (<code>gemini mcp add ringscout ' + origin + '/mcp</code>).',
+            'Paste the Agent Card URL above into any Vertex ADK or A2A orchestrator.',
+            'Supports both unified INR UPI wallets and autonomous <code>x402</code> Base USDC (<code>$0.05/call</code>).'
+          ]
+        }
+      };
+
+      let activeAi = 'claude';
+      const epEl = document.getElementById('aiEndpointDisplay');
+      const copyBtn = document.getElementById('aiCopyEndpointBtn');
+      const stepsEl = document.getElementById('aiStepsList');
+
+      function renderAiGuide(key) {
+        activeAi = key;
+        const g = guides[key] || guides.claude;
+        if (epEl) epEl.textContent = g.displayUrl || g.copyText;
+        if (copyBtn) copyBtn.textContent = g.copyLabel;
+        if (stepsEl) {
+          stepsEl.innerHTML = g.steps.map((s) => `<li>${s}</li>`).join('');
+        }
+        document.querySelectorAll('#aiConnectTabs .ai-tab-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.ai === key);
+        });
+      }
+
+      document.querySelectorAll('#aiConnectTabs .ai-tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => renderAiGuide(btn.dataset.ai));
+      });
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          const g = guides[activeAi] || guides.claude;
+          navigator.clipboard.writeText(g.copyText);
+          copyBtn.textContent = '✓ Copied!';
+          setTimeout(() => { copyBtn.textContent = g.copyLabel; }, 1600);
+        });
+      }
+      renderAiGuide('claude');
+    })();
+
+    // --- Clean Account-First UPI Wallet Modal + Topbar Balance ---
     let selectedInrPack = 'pro_49';
+    let selectedPackPrice = '49';
     let upiPollTimer = null;
     let lastKnownCredits = 0;
+    let signedInUser = null;
+    let googleOAuthReady = false;
+    let serverRazorpayMode = '';
+
     const upiModal = document.getElementById('upiModal');
     const upiResultBox = document.getElementById('upiResultBox');
-    const upiApiKeyInput = document.getElementById('upiExistingKey');
     const openUpiBtn = document.getElementById('openUpiModalBtn');
-    const savedRk = localStorage.getItem('ringscout_api_key') || '';
-    if (savedRk && upiApiKeyInput) upiApiKeyInput.value = savedRk;
+    const upiAuthGate = document.getElementById('upiAuthGate');
+    const upiBuyPane = document.getElementById('upiBuyPane');
+    const createUpiBtn = document.getElementById('createUpiLinkBtn');
 
     function stopUpiPolling() {
       if (upiPollTimer) {
         clearInterval(upiPollTimer);
         upiPollTimer = null;
+      }
+    }
+
+    function updatePayBtnLabel() {
+      if (createUpiBtn) {
+        createUpiBtn.textContent = `Pay ₹${selectedPackPrice} via UPI (GPay / PhonePe / Paytm) →`;
       }
     }
 
@@ -1614,55 +1813,46 @@
         openUpiBtn.style.background = 'rgba(16,185,129,0.12)';
       } else {
         lastKnownCredits = 0;
-        openUpiBtn.textContent = '⚡ Buy INR Credits (UPI)';
+        openUpiBtn.textContent = '⚡ Buy Credits';
         openUpiBtn.style.color = '#fbbf24';
         openUpiBtn.style.borderColor = 'rgba(251,191,36,0.32)';
         openUpiBtn.style.background = 'rgba(251,191,36,0.08)';
       }
     }
 
-    function renderAgentSnippets() {
-      const k = (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim();
-      const keyPlaceholder = k || 'rk_live_YOUR_KEY_HERE';
-      const baseOrigin = window.location.origin;
-      const mcpEl = document.getElementById('agentMcpSnippet');
-      const curlEl = document.getElementById('agentCurlSnippet');
-      if (mcpEl) {
-        mcpEl.textContent = JSON.stringify({
-          mcpServers: {
-            ringscout: {
-              url: `${baseOrigin}/mcp`,
-              headers: { 'X-RingScout-Key': keyPlaceholder }
-            }
-          }
-        }, null, 2);
-      }
-      if (curlEl) {
-        curlEl.textContent = `curl -X POST ${baseOrigin}/api/v1/x402/scout \\\n  -H "Content-Type: application/json" \\\n  -H "X-RingScout-Key: ${keyPlaceholder}" \\\n  -d '{"place_category":"hotel","city":"Mumbai","locality":"Bandra West","item_question":"Deluxe room tonight and direct tariff in INR"}'`;
+    function renderModalState() {
+      if (signedInUser) {
+        if (upiAuthGate) upiAuthGate.style.display = 'none';
+        if (upiBuyPane) upiBuyPane.style.display = 'block';
+        const banner = document.getElementById('upiAccountBanner');
+        if (banner) {
+          banner.textContent = '';
+          const left = document.createElement('span');
+          left.textContent = `✓ ${signedInUser.email}`;
+          const right = document.createElement('strong');
+          right.textContent = `Balance: ${lastKnownCredits} live calls`;
+          banner.appendChild(left);
+          banner.appendChild(right);
+        }
+        updatePayBtnLabel();
+      } else {
+        if (upiAuthGate) upiAuthGate.style.display = 'block';
+        if (upiBuyPane) upiBuyPane.style.display = 'none';
+        const gWrap = document.getElementById('modalGoogleWrap');
+        if (gWrap) gWrap.style.display = googleOAuthReady ? 'block' : 'none';
       }
     }
 
-    function switchUpiTab(tab) {
-      const isBuy = tab === 'buy';
-      document.getElementById('upiBuyPane').style.display = isBuy ? 'block' : 'none';
-      document.getElementById('upiAgentsPane').style.display = isBuy ? 'none' : 'block';
-      document.getElementById('upiTabBuyBtn').classList.toggle('active', isBuy);
-      document.getElementById('upiTabAgentsBtn').classList.toggle('active', !isBuy);
-      if (!isBuy) renderAgentSnippets();
-    }
-
-    function openUpiModal(initialTab = 'buy') {
+    async function openUpiModal() {
       upiModal.classList.add('open');
-      switchUpiTab(initialTab);
-      refreshUpiBalance();
+      await syncAccountAndClearStaleKey();
+      await refreshUpiBalance();
+      renderModalState();
     }
     function closeUpiModal() {
       stopUpiPolling();
       upiModal.classList.remove('open');
     }
-
-    let signedInUser = null;
-    let serverRazorpayMode = '';
 
     async function syncAccountAndClearStaleKey() {
       try {
@@ -1670,12 +1860,12 @@
         if (hRes.ok) {
           const h = await hRes.json();
           serverRazorpayMode = (h.razorpay_inr && h.razorpay_inr.mode) || '';
+          googleOAuthReady = Boolean(h.accounts && h.accounts.google_oauth_configured);
           const storedKey = (localStorage.getItem('ringscout_api_key') || '').trim();
           const isStaleTestOnLive = serverRazorpayMode === 'live' && storedKey.startsWith('rk_test_');
           const isStaleLiveOnTest = serverRazorpayMode === 'test' && storedKey.startsWith('rk_live_');
           if (isStaleTestOnLive || isStaleLiveOnTest) {
             localStorage.removeItem('ringscout_api_key');
-            if (upiApiKeyInput) upiApiKeyInput.value = '';
           }
         }
       } catch (_e) {}
@@ -1684,36 +1874,35 @@
         const aRes = await fetch('/api/account/me', { credentials: 'same-origin' });
         if (aRes.ok) {
           const a = await aRes.json();
+          googleOAuthReady = Boolean(a.google_oauth_configured);
           const acctLink = document.getElementById('accountNavLink');
-          const banner = document.getElementById('upiAccountBanner');
-          const keyWrap = document.getElementById('upiKeyRowWrap');
           if (a.authenticated && a.user) {
             signedInUser = a.user;
+            lastKnownCredits = Number(a.user.credits_remaining || 0);
             if (acctLink) {
               acctLink.textContent = 'My Account';
               acctLink.style.borderColor = 'rgba(56,189,248,0.45)';
               acctLink.style.color = '#38bdf8';
             }
-            if (banner) {
-              banner.style.display = 'block';
-              banner.textContent = `✓ Signed in as ${a.user.email} — credits go directly into your unified account wallet (works across web & connected AIs).`;
-            }
-            if (keyWrap) keyWrap.style.display = 'none';
           } else {
             signedInUser = null;
-            if (banner) banner.style.display = 'none';
-            if (keyWrap) keyWrap.style.display = 'grid';
+            if (acctLink) {
+              acctLink.textContent = 'Sign In';
+              acctLink.style.borderColor = '';
+              acctLink.style.color = '';
+            }
           }
         }
       } catch (_e) {}
     }
 
     async function refreshUpiBalance(showPaidToast = false) {
-      const k = signedInUser ? '' : (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim();
+      const k = signedInUser ? '' : (localStorage.getItem('ringscout_api_key') || '').trim();
       const balEl = document.getElementById('upiBalanceLine');
       if (!signedInUser && !k) {
         updateTopbarCreditsBadge(0);
-        if (balEl) balEl.textContent = 'Instant Razorpay UPI (GPay, PhonePe, Paytm, BHIM) — auto-refunded if 0 businesses answer.';
+        if (balEl) balEl.textContent = '1 credit = 1 voice check (up to 5 places). Auto-refunded if 0 answer.';
+        renderModalState();
         return null;
       }
       try {
@@ -1723,133 +1912,160 @@
           headers: hdrs,
         });
         const d = await r.json();
-        if (d.found && d.credits_remaining > 0) {
-          updateTopbarCreditsBadge(d.credits_remaining);
-          if (balEl) balEl.textContent = `Active balance: ${d.credits_remaining} live +91 calls remaining (₹${d.total_paid_inr} total paid).`;
-          if (showPaidToast) {
-            showNotice(`✓ UPI payment confirmed — ${d.credits_remaining} live +91 calls active! Select places below to call.`);
-          }
-          return d;
-        } else {
-          updateTopbarCreditsBadge(0);
-          if (balEl) balEl.textContent = signedInUser
-            ? 'Your account wallet has 0 paid calls left — select a pack below to top up via UPI.'
-            : 'No paid credits on this key yet — select a pack below to top up via UPI.';
-          return d;
+        const rem = d.found ? Number(d.credits_remaining || 0) : 0;
+        updateTopbarCreditsBadge(rem);
+        if (balEl) {
+          balEl.textContent = rem > 0
+            ? `Active balance: ${rem} live +91 calls left (₹${d.total_paid_inr || 0} total paid).`
+            : '1 credit = 1 voice check (up to 5 places). Auto-refunded if 0 answer.';
         }
+        if (showPaidToast && rem > 0) {
+          showNotice(`✓ UPI payment confirmed — ${rem} live +91 calls active in your wallet!`);
+        }
+        renderModalState();
+        return d;
       } catch (_e) {
         return null;
       }
     }
 
-    function startUpiPaymentPolling(apiKey, orderId, prevCredits) {
+    function startUpiPaymentPolling(orderId, prevCredits) {
       stopUpiPolling();
       let attempts = 0;
       upiPollTimer = setInterval(async () => {
         attempts += 1;
         if (attempts > 60) { stopUpiPolling(); return; }
         try {
-          const hdrs = apiKey ? { 'X-RingScout-Key': apiKey } : {};
           const r = await fetch(`/api/v1/inr/credits?order_id=${encodeURIComponent(orderId)}`, {
             credentials: 'same-origin',
-            headers: hdrs,
           });
           const d = await r.json();
           if (d.found && Number(d.credits_remaining) > prevCredits) {
             stopUpiPolling();
             updateTopbarCreditsBadge(d.credits_remaining);
-            document.getElementById('upiBalanceLine').textContent =
-              `Active balance: ${d.credits_remaining} live +91 calls remaining (₹${d.total_paid_inr} total paid).`;
+            renderModalState();
             upiResultBox.textContent = '';
             const doneDiv = document.createElement('div');
-            doneDiv.style.cssText = 'color:var(--accent);font-weight:700;margin-bottom:10px;';
-            doneDiv.textContent = `✓ Payment Confirmed! ${d.credits_remaining} live +91 calls are now active.`;
+            doneDiv.style.cssText = 'color:var(--accent);font-weight:700;margin-bottom:8px;';
+            doneDiv.textContent = `✓ Payment Confirmed! ${d.credits_remaining} live +91 calls are now in your wallet.`;
             upiResultBox.appendChild(doneDiv);
-            const agBtn = document.createElement('button');
-            agBtn.type = 'button';
-            agBtn.className = 'upi-copy-mini';
-            agBtn.textContent = 'Use in Claude / ChatGPT / Cursor →';
-            agBtn.onclick = () => switchUpiTab('agents');
-            upiResultBox.appendChild(agBtn);
+            const acctA = document.createElement('a');
+            acctA.href = '/account';
+            acctA.className = 'upi-copy-mini';
+            acctA.style.textDecoration = 'none';
+            acctA.textContent = 'View Receipts & Connected AIs →';
+            upiResultBox.appendChild(acctA);
           }
         } catch (_e) {}
       }, 3000);
     }
 
-    document.getElementById('openUpiModalBtn').addEventListener('click', () => openUpiModal('buy'));
+    document.getElementById('openUpiModalBtn').addEventListener('click', () => openUpiModal());
     const footerPricingBtn = document.getElementById('footerPricingBtn');
-    if (footerPricingBtn) footerPricingBtn.addEventListener('click', () => openUpiModal('buy'));
+    if (footerPricingBtn) footerPricingBtn.addEventListener('click', () => openUpiModal());
     document.getElementById('closeUpiModalBtn').addEventListener('click', closeUpiModal);
-    document.getElementById('upiTabBuyBtn').addEventListener('click', () => switchUpiTab('buy'));
-    document.getElementById('upiTabAgentsBtn').addEventListener('click', () => switchUpiTab('agents'));
     upiModal.addEventListener('click', (e) => { if (e.target === upiModal) closeUpiModal(); });
 
-    document.getElementById('copyFullKeyBtn').addEventListener('click', (e) => {
-      const k = (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim();
-      if (!k) { e.target.textContent = 'Buy a pack first'; return; }
-      navigator.clipboard.writeText(k);
-      e.target.textContent = '✓ Key Copied!';
-      setTimeout(() => { e.target.textContent = 'Copy API Key'; }, 1500);
-    });
-    document.getElementById('copyMcpCfgBtn').addEventListener('click', (e) => {
-      renderAgentSnippets();
-      navigator.clipboard.writeText(document.getElementById('agentMcpSnippet').textContent);
-      e.target.textContent = '✓ mcp.json Copied!';
-      setTimeout(() => { e.target.textContent = 'Copy Claude / Cursor mcp.json'; }, 1500);
-    });
-    document.getElementById('copyChatPromptBtn').addEventListener('click', (e) => {
-      const k = (upiApiKeyInput.value || localStorage.getItem('ringscout_api_key') || '').trim() || 'rk_live_YOUR_KEY';
-      navigator.clipboard.writeText(`Use my RingScout prepaid key ${k} to place live +91 voice calls.`);
-      e.target.textContent = '✓ Prompt Copied!';
-      setTimeout(() => { e.target.textContent = 'Copy ChatGPT / Gemini Prompt'; }, 1500);
-    });
+    // Inline modal passwordless Email OTP sign-in (zero page reload!)
+    const modalSendBtn = document.getElementById('modalSendOtpBtn');
+    const modalVerifyBtn = document.getElementById('modalVerifyOtpBtn');
+    const modalAuthMsg = document.getElementById('modalAuthMsg');
+    if (modalSendBtn) {
+      modalSendBtn.addEventListener('click', async () => {
+        const email = (document.getElementById('modalLoginEmail').value || '').trim();
+        if (!email) { modalAuthMsg.textContent = 'Enter your email address first.'; return; }
+        modalSendBtn.disabled = true;
+        modalAuthMsg.textContent = 'Sending 6-digit code...';
+        try {
+          const r = await fetch('/auth/email/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            modalAuthMsg.style.color = '#f87171';
+            modalAuthMsg.textContent = d.detail || 'Could not send sign-in code.';
+            return;
+          }
+          document.getElementById('modalOtpRow').style.display = 'flex';
+          modalAuthMsg.style.color = '#38bdf8';
+          if (d.dev_otp) {
+            document.getElementById('modalLoginOtp').value = d.dev_otp;
+            modalAuthMsg.textContent = `Dev sign-in code ready: ${d.dev_otp} (click Verify & Continue).`;
+          } else {
+            modalAuthMsg.textContent = `Sent a 6-digit code to ${email}. Enter it above.`;
+          }
+        } catch (err) {
+          modalAuthMsg.style.color = '#f87171';
+          modalAuthMsg.textContent = String(err);
+        } finally {
+          modalSendBtn.disabled = false;
+        }
+      });
+    }
+    if (modalVerifyBtn) {
+      modalVerifyBtn.addEventListener('click', async () => {
+        const email = (document.getElementById('modalLoginEmail').value || '').trim();
+        const code = (document.getElementById('modalLoginOtp').value || '').trim();
+        modalVerifyBtn.disabled = true;
+        modalAuthMsg.textContent = 'Verifying...';
+        try {
+          const r = await fetch('/auth/email/verify', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, code }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            modalAuthMsg.style.color = '#f87171';
+            modalAuthMsg.textContent = d.detail || 'Incorrect 6-digit code.';
+            return;
+          }
+          await syncAccountAndClearStaleKey();
+          await refreshUpiBalance();
+          renderModalState();
+        } catch (err) {
+          modalAuthMsg.style.color = '#f87171';
+          modalAuthMsg.textContent = String(err);
+        } finally {
+          modalVerifyBtn.disabled = false;
+        }
+      });
+    }
 
     document.querySelectorAll('.upi-pack-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.upi-pack-btn').forEach((b) => b.classList.remove('selected'));
         btn.classList.add('selected');
         selectedInrPack = btn.dataset.pack;
+        selectedPackPrice = btn.dataset.price || '49';
+        updatePayBtnLabel();
       });
     });
 
-    document.getElementById('checkUpiBalBtn').addEventListener('click', () => {
-      const k = (upiApiKeyInput.value || '').trim();
-      if (k) localStorage.setItem('ringscout_api_key', k);
-      refreshUpiBalance();
-    });
-
-    document.getElementById('createUpiLinkBtn').addEventListener('click', async () => {
-      const btn = document.getElementById('createUpiLinkBtn');
+    createUpiBtn.addEventListener('click', async () => {
       const prevCredits = lastKnownCredits;
-      btn.disabled = true;
-      btn.textContent = 'Creating Razorpay UPI Link...';
+      createUpiBtn.disabled = true;
+      createUpiBtn.textContent = 'Opening Razorpay UPI...';
       upiResultBox.classList.add('visible');
-      upiResultBox.textContent = 'Generating dynamic INR UPI link...';
+      upiResultBox.textContent = 'Creating instant Razorpay UPI checkout link...';
       try {
         const res = await fetch('/api/v1/inr/topup', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pack_id: selectedInrPack,
-            existing_api_key: signedInUser ? '' : (upiApiKeyInput.value || '').trim(),
-            github_username: (document.getElementById('upiGhUser').value || '').trim(),
-          }),
+          body: JSON.stringify({ pack_id: selectedInrPack }),
         });
         const data = await res.json();
         upiResultBox.textContent = '';
         if (!res.ok) {
           const errEl = document.createElement('div');
           errEl.style.color = '#f87171';
-          errEl.textContent = data.detail || 'UPI link unavailable right now';
+          errEl.textContent = data.detail || 'UPI checkout unavailable right now';
           upiResultBox.appendChild(errEl);
         } else {
-          if (data.api_key) {
-            localStorage.setItem('ringscout_api_key', data.api_key);
-            upiApiKeyInput.value = data.api_key;
-          }
-          renderAgentSnippets();
-
           const okEl = document.createElement('div');
           okEl.style.cssText = 'color:var(--accent);font-weight:700;margin-bottom:8px;';
           okEl.textContent = `✓ UPI Link Ready — ₹${Number(data.amount_inr)} for ${Number(data.credits)} live calls`;
@@ -1861,16 +2077,16 @@
             payA.target = '_blank';
             payA.rel = 'noopener';
             payA.style.cssText = 'display:inline-block;background:var(--accent);color:#04100b;font-weight:700;padding:10px 15px;border-radius:8px;text-decoration:none;margin-bottom:10px;';
-            payA.textContent = `Pay ₹${Number(data.amount_inr)} via GPay / PhonePe / UPI →`;
+            payA.textContent = `Open Razorpay UPI (₹${Number(data.amount_inr)}) →`;
             upiResultBox.appendChild(payA);
           }
 
           const pollHint = document.createElement('div');
           pollHint.style.cssText = 'font-size:0.78rem;color:var(--ink-muted);';
-          pollHint.textContent = '⏳ Waiting for UPI confirmation — this box will update automatically once you pay.';
+          pollHint.textContent = '⏳ Waiting for UPI confirmation — your balance will update automatically as soon as you pay.';
           upiResultBox.appendChild(pollHint);
 
-          startUpiPaymentPolling(data.api_key, data.order_id, prevCredits);
+          startUpiPaymentPolling(data.order_id, prevCredits);
         }
       } catch (err) {
         upiResultBox.textContent = '';
@@ -1879,8 +2095,8 @@
         errEl.textContent = `Network error: ${String(err)}`;
         upiResultBox.appendChild(errEl);
       } finally {
-        btn.disabled = false;
-        btn.textContent = 'Generate UPI Payment Link →';
+        createUpiBtn.disabled = false;
+        updatePayBtnLabel();
       }
     });
 

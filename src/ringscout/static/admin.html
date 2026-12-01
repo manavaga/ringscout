@@ -217,6 +217,7 @@
         <div>
           <h2 style="margin:0;">💰 Founder INR Revenue, Gross Margin &amp; Razorpay Orders</h2>
           <p class="sub" id="revBackendMeta" style="margin:4px 0 0;">Live from Cloud Firestore &middot; tracks real ₹ UPI revenue, Vobiz call costs, gross margin, accounts, and OAuth AI connections.</p>
+          <p class="sub" id="authReadinessMeta" style="margin:4px 0 0;font-weight:600;color:#0f766e;"></p>
         </div>
         <button type="button" class="btn btn-emerald" id="refreshRevBtn" style="padding:7px 14px;font-size:0.8rem;">↻ Refresh Revenue</button>
       </div>
@@ -433,6 +434,17 @@
         document.getElementById('pstnStatusLabel').textContent = p.configured
           ? `✅ ${(p.provider || 'pstn').toUpperCase()} (${cliDisp} · pool: ${p.pool_size || 1})`
           : '⚠️ Not configured yet';
+      }
+
+      const hRes = await fetch('/api/health');
+      if (hRes.ok) {
+        const h = await hRes.json();
+        const gOk = Boolean(h.accounts && h.accounts.google_oauth_configured);
+        const otpDev = Boolean(h.accounts && h.accounts.email_otp_dev_mode);
+        const arEl = document.getElementById('authReadinessMeta');
+        if (arEl) {
+          arEl.textContent = `Auth Readiness: Google Sign-In (${gOk ? 'LIVE' : 'Not Configured yet'}) · Email OTP (${otpDev ? 'Local Dev Preview Mode' : 'Production'}) · MCP OAuth 2.1 (LIVE)`;
+        }
       }
 
       const revRes = await fetch('/api/admin/inr-revenue', { headers: headers() });

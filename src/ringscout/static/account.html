@@ -224,9 +224,9 @@
     <a class="brand" href="/"><span class="brand-dot"></span>RingScout</a>
     <nav class="topnav">
       <a href="/">Home</a>
-      <a href="/developers">Connect AI (MCP)</a>
+      <a href="/developers">Docs &amp; API</a>
+      <a href="/dashboard">Live Feed</a>
       <a href="/account" class="active">My Account</a>
-      <a href="/admin">Admin</a>
     </nav>
   </header>
 
@@ -339,33 +339,40 @@
         <div id="acctTopupMsg" class="msg"></div>
       </div>
 
-      <div class="grid-2">
-        <!-- CLAIM EXISTING KEY -->
-        <div class="card">
-          <h2>🔑 Claim an Existing Paid API Key</h2>
-          <p class="sub">Paid before creating an account? Paste your <code>rk_live_...</code> key below to move all remaining calls into this account (one-time atomic transfer).</p>
-          <div class="input-row">
-            <input id="claimKeyInput" class="mono" type="text" placeholder="rk_live_..." />
-            <button id="claimKeyBtn" class="btn btn-secondary" type="button">Transfer Calls</button>
+      <!-- CONNECTED AI ASSISTANTS (MCP OAUTH 2.1 — Primary!) -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;">🤖 Connected AI Assistants (Claude, ChatGPT, Cursor, Gemini)</h2>
+            <p class="sub" style="margin-top:4px;">Paste your MCP server URL once, click <strong>Sign In &amp; Allow</strong>, and your AI automatically uses your unified wallet above. Disconnect anytime in 1 click.</p>
           </div>
-          <div id="claimMsg" class="msg"></div>
+          <button id="copyAcctMcpBtn" class="btn btn-secondary" type="button" style="white-space:nowrap;">Copy MCP URL</button>
         </div>
-
-        <!-- CONNECTED AI ASSISTANTS (MCP OAUTH 2.1) -->
-        <div class="card">
-          <h2>🤖 Connected AI Assistants (OAuth 2.1)</h2>
-          <p class="sub">Add <code id="mcpUrlCode"></code> in Claude, ChatGPT, or Cursor. When prompted, click <strong>Sign In &amp; Allow</strong> once — your AI automatically uses this wallet.</p>
-          <div id="connectedAisList" style="margin-top:12px;"></div>
+        <div style="margin-top:10px;background:#070a0f;border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:0.82rem;">
+          <code id="mcpUrlCode"></code>
         </div>
+        <div id="connectedAisList" style="margin-top:12px;"></div>
       </div>
 
       <!-- PAYMENT RECEIPTS -->
       <div class="card">
-        <h2>🧾 UPI Payment Receipts</h2>
+        <h2>🧾 UPI Payment Receipts &amp; Transparency</h2>
+        <p class="sub" style="margin-bottom:10px;">1 credit = 1 live scouting check (up to 5 businesses in parallel). If 0 businesses answer, your credit is refunded automatically.</p>
         <div id="receiptsWrap">
           <p class="sub">No account payments yet.</p>
         </div>
       </div>
+
+      <!-- LEGACY KEY MIGRATION (Quietly tucked for existing pre-v4 key holders) -->
+      <details class="card" style="cursor:pointer;">
+        <summary style="font-weight:700;font-size:0.94rem;color:var(--muted);">🔑 Paid earlier before creating an account? Transfer an existing <code>rk_live_...</code> key</summary>
+        <p class="sub" style="margin-top:10px;">Paste your older <code>rk_live_...</code> key below to atomically move all remaining calls into this unified account.</p>
+        <div class="input-row">
+          <input id="claimKeyInput" class="mono" type="text" placeholder="rk_live_..." />
+          <button id="claimKeyBtn" class="btn btn-secondary" type="button">Transfer Calls</button>
+        </div>
+        <div id="claimMsg" class="msg"></div>
+      </details>
     </section>
   </main>
 
@@ -383,6 +390,14 @@
       const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
       $('mcpUrlCode').textContent = window.location.origin + '/mcp';
+      const copyAcctMcpBtn = $('copyAcctMcpBtn');
+      if (copyAcctMcpBtn) {
+        copyAcctMcpBtn.addEventListener('click', () => {
+          navigator.clipboard.writeText(window.location.origin + '/mcp');
+          copyAcctMcpBtn.textContent = '✓ Copied!';
+          setTimeout(() => { copyAcctMcpBtn.textContent = 'Copy MCP URL'; }, 1600);
+        });
+      }
 
       document.querySelectorAll('#acctPackGrid .pack-btn').forEach((btn) => {
         btn.addEventListener('click', () => {

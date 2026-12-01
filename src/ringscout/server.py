@@ -2454,6 +2454,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
         sig = (qp.get("razorpay_signature") or "").strip()
 
         verified = False
+        account_bound = False
         credits_now: int | None = None
         amount_inr: int | None = None
         key_masked = "rk_••••"
@@ -2490,6 +2491,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
                                 pack_id=str(pack["pack_id"]),
                             )
                             key_masked = str(acc.get("email") or f"account:{ord_uid[:10]}")
+                            account_bound = True
                         else:
                             _, acc = await INR_CREDIT_LEDGER.credit_payment(
                                 payment_id=payment_id,
@@ -2542,6 +2544,25 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
       setTimeout(() => window.location.reload(), 2500);
     }"""
         )
+        acct_or_key_label = "Account" if account_bound else "Key"
+        legacy_details_html = (
+            ""
+            if account_bound
+            else f"""
+    <details id="agentSetupDetails">
+      <summary>⚡ Save Key for Future Claude / Cursor / ChatGPT Chats &amp; API</summary>
+      <div id="localKeyMatchBox" style="margin-top:12px;">
+        <p class="path-desc" id="localKeyHint">
+          Your credits are active on key <code class="inline">{safe_key}</code>. Tip: Sign in at <a href="/account" style="color:#38bdf8;">/account</a> to transfer this key into a unified wallet that works across every AI and device!
+        </p>
+      </div>
+    </details>"""
+        )
+        website_desc = (
+            f"Your credits are now inside your unified RingScout account (<code class=\"inline\">{safe_key}</code>) — ready across this browser, your phone, Claude, ChatGPT, and Cursor."
+            if account_bound
+            else "Your prepaid balance is linked to this browser automatically. Search any hotel, restaurant, salon, clinic, or shop and click Call."
+        )
         page_html = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -2560,6 +2581,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     .path-title {{ font-weight:700; font-size:0.96rem; margin:0 0 6px; color:#f8fafc; }}
     .path-desc {{ margin:0; color:#cbd5e1; font-size:0.87rem; line-height:1.55; }}
     .btn-primary {{ display:inline-flex; align-items:center; justify-content:center; width:100%; margin-top:12px; background:#10b981; color:#04100b; font-weight:700; font-size:0.95rem; text-decoration:none; padding:12px 18px; border-radius:10px; }}
+    .btn-secondary {{ display:inline-flex; align-items:center; justify-content:center; width:100%; margin-top:8px; background:#16202c; border:1px solid rgba(255,255,255,0.16); color:#f1f5f9; font-weight:600; font-size:0.88rem; text-decoration:none; padding:10px 16px; border-radius:10px; }}
     .btn-copy {{ background:#16202c; border:1px solid rgba(255,255,255,0.16); color:#f1f5f9; border-radius:8px; padding:7px 12px; font-size:0.8rem; font-weight:600; cursor:pointer; }}
     .btn-copy:hover {{ border-color:#10b981; }}
     pre.code {{ background:#070a0f; border:1px solid rgba(255,255,255,0.1); border-radius:8px; padding:11px 12px; font-size:0.76rem; color:#38bdf8; overflow-x:auto; margin:8px 0 0; }}
@@ -2578,29 +2600,23 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     <div class="path-card agent">
       <div class="path-title">🤖 Came from ChatGPT, Claude, Gemini, or Cursor?</div>
       <p class="path-desc">
-        <strong>You don&rsquo;t need to copy anything!</strong> Just close this tab, go back to your AI chat, and reply <code class="inline">Paid</code> — your assistant already holds your key and will immediately place the live +91 calls.
+        <strong>You don&rsquo;t need to copy anything!</strong> Just close this tab, go back to your AI chat, and reply <code class="inline">Paid</code> — your assistant will immediately see your updated wallet and place the live +91 calls.
       </p>
     </div>
 
     <div class="path-card">
-      <div class="path-title">📞 Want to place live calls right here on the website?</div>
-      <p class="path-desc">Your prepaid balance is linked to this browser automatically. Search any hotel, restaurant, salon, clinic, or shop and click Call.</p>
+      <div class="path-title">📞 Ready to call right here or manage your wallet?</div>
+      <p class="path-desc">{website_desc}</p>
       <a class="btn-primary" href="/?paid=1">{start_btn_label}</a>
+      <a class="btn-secondary" href="/account">Open My Wallet, Receipts &amp; Connected AIs &rarr;</a>
     </div>
 
-    <details id="agentSetupDetails">
-      <summary>⚡ Save Key for Future Claude / Cursor / ChatGPT Chats &amp; API</summary>
-      <div id="localKeyMatchBox" style="margin-top:12px;">
-        <p class="path-desc" id="localKeyHint">
-          Your credits are active on key <code class="inline">{safe_key}</code>. If you paid on your phone after opening RingScout on your laptop or AI chat, switch back to that device — it already has your full key saved!
-        </p>
-      </div>
-    </details>
+    {legacy_details_html}
 
     <div class="meta">
       <span>Payment: <code class="inline">{safe_pid}</code></span>
       <span>Order: <code class="inline">{safe_ref}</code></span>
-      <span>Key: <code class="inline">{safe_key}</code></span>
+      <span>{acct_or_key_label}: <code class="inline">{safe_key}</code></span>
     </div>
   </main>
 
@@ -2612,6 +2628,7 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
       const baseOrigin = {js_base_origin} || window.location.origin;
       if (savedKey && savedKey.startsWith('rk_') && (!expectedLast4 || savedKey.endsWith(expectedLast4))) {{
         const box = document.getElementById('localKeyMatchBox');
+        if (!box) return;
         box.textContent = '';
 
         const mcpSnippet = JSON.stringify({{
