@@ -235,10 +235,12 @@
 <body>
   <header class="nav">
     <div class="nav-inner">
-      <a href="/" class="brand" id="devNavHome">📞 RingScout <span style="font-weight:500;color:var(--muted);font-size:0.9rem;">/ Developers &amp; A2A</span></a>
+      <a href="/" class="brand" id="devNavHome">📞 RingScout <span style="font-weight:500;color:var(--muted);font-size:0.9rem;">/ Docs &amp; API</span></a>
       <div class="nav-links">
-        <a href="/" class="nav-link" id="devBackConsumer">← Consumer Website</a>
-        <a href="/admin" class="nav-link" id="devToAdmin">⚙️ Operator &amp; Traffic Analytics</a>
+        <a href="/" class="nav-link" id="devBackConsumer">Home</a>
+        <a href="/developers" class="nav-link" style="color:var(--ink);background:var(--surface-2);">Docs &amp; API</a>
+        <a href="/dashboard" class="nav-link">Live Feed</a>
+        <a href="/account" class="nav-link" style="color:#34d399;border-color:rgba(16,185,129,0.4);">My Account &amp; Wallet</a>
       </div>
     </div>
   </header>
@@ -246,19 +248,19 @@
   <main class="container">
     <div class="hero-bar">
       <div>
-        <h1 style="margin:0 0 8px;font-size:2.1rem;">Out-of-the-Box AI Connectors, A2A &amp; Agentic Payments</h1>
-        <p style="margin:0;color:var(--muted);max-width:740px;">
-          Plug RingScout directly into <strong>Claude</strong>, <strong>Google Gemini</strong>, and <strong>ChatGPT</strong> with zero code in Phase A — then flip on <strong>Stripe Machine Payments Protocol (MPP / SPT)</strong> or <strong>x402 Base USDC</strong> in <code>/admin</code> whenever you are ready to monetize.
+        <h1 style="margin:0 0 8px;font-size:2.05rem;">Connect Any AI Agent to Real +91 Indian Phone Lines</h1>
+        <p style="margin:0;color:var(--muted);max-width:760px;">
+          Plug RingScout into <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Cursor</strong>, or <strong>Google Gemini</strong> via <strong>MCP OAuth 2.1</strong> (zero API keys — click <em>Sign In &amp; Allow</em> once and share one ₹19 UPI wallet), or call autonomously via <strong>Google A2A v1.0</strong> and <strong>x402 Base USDC ($0.05/call)</strong>.
         </p>
       </div>
-      <div class="phase-pill" id="gateModeBadge">🟢 Phase A: Live Out-of-the-Box (Zero Payment Wall)</div>
+      <div class="phase-pill" id="gateModeBadge">🟢 MCP OAuth 2.1 + ₹19 UPI + x402 ($0.05 USDC)</div>
     </div>
 
     <!-- 3 Out-of-the-Box Assistant Cards -->
     <section class="grid-3">
       <div class="card">
-        <h3>🟣 Claude (claude.ai &amp; Desktop)</h3>
-        <p>Add as a Remote Streamable HTTP MCP Connector in 15 seconds. Claude automatically invokes <code>scout_places_on_google_maps</code> when asked for live availability or rates.</p>
+        <h3>🟣 Claude &amp; Cursor (MCP OAuth 2.1 — Recommended)</h3>
+        <p>Add as a Remote Streamable HTTP MCP Connector in 15 seconds. Claude/Cursor discovers OAuth 2.1 automatically — click <strong>Sign In &amp; Allow</strong> once and share your <a href="/account" style="color:#34d399;">unified UPI wallet</a> with zero API keys.</p>
         <div class="url-copy-box">
           <code id="mcpUrlClaude">https://.../mcp</code>
           <button class="copy-btn" data-copy="mcpUrlClaude">Copy</button>
@@ -267,8 +269,8 @@
       </div>
 
       <div class="card">
-        <h3>🔵 Google Gemini &amp; Vertex ADK</h3>
-        <p>Works natively with Gemini CLI / Connected Apps via MCP AND as an official <strong>Google A2A v1.0</strong> remote agent (<code>message/send</code>).</p>
+        <h3>🔵 Google Gemini, Vertex ADK &amp; A2A v1.0</h3>
+        <p>Works natively with Gemini CLI via MCP AND as an official <strong>Google A2A v1.0</strong> remote agent (<code>message/send</code>), plus always-paid <code>POST /api/v1/x402/scout</code> ($0.05 Base USDC).</p>
         <div class="url-copy-box">
           <code id="a2aCardUrl">https://.../.well-known/agent-card.json</code>
           <button class="copy-btn" data-copy="a2aCardUrl">Copy</button>
@@ -277,15 +279,16 @@
       </div>
 
       <div class="card">
-        <h3>🟢 ChatGPT (Custom GPTs &amp; MCP)</h3>
-        <p>In ChatGPT, open <strong>Create a GPT → Configure → Actions → Import from URL</strong> and paste this OpenAPI 3.1 schema URL (or use <code>/mcp</code> in Dev Mode).</p>
+        <h3>🟢 ChatGPT (Custom GPT Actions &amp; Dev Mode MCP)</h3>
+        <p>In ChatGPT, open <strong>Create a GPT → Configure → Actions → Import from URL</strong> and paste this OpenAPI 3.1 schema (or add <code>/mcp</code> directly in ChatGPT Developer Mode).</p>
         <div class="url-copy-box">
           <code id="openApiUrl">https://.../openapi-actions.json</code>
           <button class="copy-btn" data-copy="openApiUrl">Copy</button>
         </div>
-        <pre class="snippet">Operation: scoutPlacesOnGoogleMaps
-Categories: hotel, restaurant, clinic,
-  diagnostics, petrol, auto, salon, pharmacy</pre>
+        <pre class="snippet">Tools: scoutPlacesOnGoogleMaps,
+  buyRingScoutInrCredits (₹19 UPI),
+  checkRingScoutInrCredits,
+  getRingScoutStatusAndPricing</pre>
       </div>
     </section>
 
@@ -398,9 +401,10 @@ Discovery: /.well-known/x402</pre>
       passcode = sessionStorage.getItem('ringscout_passcode') || '';
     }
     const hashSuffix = passcode ? `#passcode=${encodeURIComponent(passcode)}` : '';
-    document.getElementById('devNavHome').href = '/' + hashSuffix;
-    document.getElementById('devBackConsumer').href = '/' + hashSuffix;
-    document.getElementById('devToAdmin').href = '/admin' + hashSuffix;
+    const devHome = document.getElementById('devNavHome');
+    const devBack = document.getElementById('devBackConsumer');
+    if (devHome) devHome.href = '/' + hashSuffix;
+    if (devBack) devBack.href = '/' + hashSuffix;
 
     document.getElementById('mcpUrlClaude').textContent = `${origin}/mcp`;
     document.getElementById('a2aCardUrl').textContent = `${origin}/.well-known/agent-card.json`;
@@ -430,11 +434,11 @@ Discovery: /.well-known/x402</pre>
         const d = await res.json();
         const badge = document.getElementById('gateModeBadge');
         if (d.payment_gate_mode === 'required') {
-          badge.textContent = `💳 Phase B Active: HTTP 402 Gate (Stripe ${d.stripe_mode} + x402 USDC)`;
+          badge.textContent = `💳 Live Paid Mode · MCP OAuth 2.1 + ₹19 UPI + x402 ($0.05 USDC)`;
         } else if (d.payment_gate_mode === 'freemium') {
-          badge.textContent = '🟡 Freemium Active: Free Daily Quota → Stripe MPP / x402';
+          badge.textContent = '🟡 Freemium · MCP OAuth 2.1 + ₹19 UPI + x402 ($0.05 USDC)';
         } else {
-          badge.textContent = '🟢 Phase A Active: Live Out-of-the-Box (Zero Payment Wall)';
+          badge.textContent = '🟢 Live · MCP OAuth 2.1 + ₹19 UPI + x402 ($0.05 USDC)';
         }
       } catch (e) {}
     }
