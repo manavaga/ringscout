@@ -52,6 +52,7 @@ from ringscout.models import (
     QuestCreateRequest,
     VocalTone,
 )
+from ringscout.request_tracker import classify_user_agent
 from ringscout.stripe_protocol import (
     GITHUB_REPO_URL,
     build_stripe_mpp_challenge,
@@ -1505,6 +1506,49 @@ async def parse_a2a_message_to_scout_request(
     return fallback_req
 
 
+_NON_ACTIONABLE_A2A_PROBE_RE = re.compile(
+    r"^(?:"
+    r"(?:hi|hello|hey|ping|pong|test|testing|probe|status|health|healthcheck|help|info|echo|ok|alive|ready|check)"
+    r"|(?:who\s+are\s+you|what\s+(?:can|do)\s+you\s+do|what\s+are\s+your\s+(?:skills|capabilities|tools)"
+    r"|describe\s+your(?:self|\s+capabilities|\s+skills)|list\s+(?:your\s+)?(?:skills|tools|capabilities)"
+    r"|tell\s+me\s+about\s+yourself|introduce\s+yourself)"
+    r")[\s\?!\.\,]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_non_actionable_a2a_probe(message_obj: dict[str, Any]) -> str | None:
+    """Return the probe text if an A2A message is clearly a generic greeting/capability check, else None.
+
+    Prevents automated A2A indexers sending 'hello' / 'what can you do?' from triggering
+    real +91 phone calls to default Bandra West businesses.
+    """
+    parts = message_obj.get("parts") or []
+    text_chunks: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        p_kind = str(part.get("kind") or part.get("type") or "")
+        if p_kind == "data" and isinstance(part.get("data"), dict) and part["data"]:
+            return None
+        if part.get("text"):
+            raw_t = str(part["text"]).strip()
+            if raw_t.startswith("{") and raw_t.endswith("}"):
+                return None
+            text_chunks.append(raw_t)
+    joined = " ".join(text_chunks).strip()
+    if not joined:
+        return None
+    if _NON_ACTIONABLE_A2A_PROBE_RE.match(joined):
+        return joined
+    if len(joined) <= 12 and not any(
+        kw in joined.lower()
+        for kw in ("call", "book", "table", "room", "mri", "price", "hotel", "cafe", "salon", "clinic", "pump", "mumbai", "delhi", "bengaluru", "bangalore", "pune", "hyderabad")
+    ):
+        return joined
+    return None
+
+
 def _peek_a2a_execution_mode(message_obj: dict[str, Any], metadata: dict[str, Any]) -> str:
     if metadata.get("execution_mode") in ("auto", "live_pstn", "swarm"):
         return str(metadata["execution_mode"])
@@ -1603,6 +1647,35 @@ async def handle_a2a_jsonrpc(
     if method in ("message/send", "tasks/send"):
         message_obj = params.get("message") if isinstance(params.get("message"), dict) else {}
         metadata = params.get("metadata") if isinstance(params.get("metadata"), dict) else {}
+        probe_text = _is_non_actionable_a2a_probe(message_obj)
+        if probe_text is not None:
+            task_id = f"task_{uuid.uuid4().hex[:10]}"
+            info_text = (
+                "RingScout is a real-time Google Maps +91 India voice-checking agent. "
+                "Specify a business name or category, Indian city/locality, and exact question to call — for example: "
+                "'Call Bastian in Bandra West, Mumbai and ask if a table for 4 is available tonight at 8:30 PM.' "
+                "No phone call was placed for this capability/health check."
+            )
+            info_task = {
+                "id": task_id,
+                "taskId": task_id,
+                "status": {"state": "COMPLETED"},
+                "history": [
+                    message_obj,
+                    {
+                        "messageId": f"msg_{uuid.uuid4().hex[:8]}",
+                        "role": "agent",
+                        "parts": [{"kind": "text", "text": info_text}],
+                    },
+                ],
+                "metadata": {
+                    "probeHandledWithoutDial": True,
+                    "agentCard": f"{base_url.rstrip('/')}/.well-known/agent-card.json",
+                },
+            }
+            A2A_TASK_STORE[task_id] = info_task
+            return 200, {}, {"jsonrpc": "2.0", "id": req_id, "result": {"task": info_task}}
+
         eff_sig = payment_sig_header or str(metadata.get("x402PaymentSignature") or "").strip() or None
         eff_stripe_tok = stripe_token_header or str(metadata.get("stripePaymentToken") or "").strip() or None
         eff_auth = auth_header or (
@@ -1714,6 +1787,12 @@ async def handle_a2a_jsonrpc(
                 settlement.ap2_mandate_id = scout_req.ap2_mandate.mandate_id
                 settlement.ap2_mandate_sha256 = m_dig
 
+            a2a_caller_label = "Google A2A Agent"
+            if user_agent:
+                ua_name, _, _ = classify_user_agent(user_agent)
+                if ua_name and ua_name != "Headless TCP / WebSocket Probe":
+                    a2a_caller_label = f"Google A2A ({ua_name[:42]})"
+
             scout_result = await execute_a2a_scout(
                 req=scout_req,
                 manager=manager,
@@ -1722,7 +1801,7 @@ async def handle_a2a_jsonrpc(
                 settlement=settlement,
                 owner_passcode_valid=owner_passcode_valid,
                 origin_channel="a2a",
-                caller_agent="Google A2A Agent",
+                caller_agent=a2a_caller_label,
             )
         except PaymentRequiredError as pay_exc:
             hdrs, body = build_402_challenge(resource_url, detail=str(pay_exc))

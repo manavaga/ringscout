@@ -3700,6 +3700,66 @@ def test_v4_accounts_email_otp_key_claim_oauth21_pkce_and_admin_revenue(
         adm_v5 = client.get("/admin").text
         assert "revTotalInr" in adm_v5
         assert "authReadinessMeta" in adm_v5
+
+        # 9. Automated A2A/MCP scanner guard blocks bots from burning free +91 PSTN calls,
+        # while real ChatGPT MCP (openai-mcp/1.0.0) & Coda AI are classified as live ai_assistant
+        from ringscout.request_tracker import classify_user_agent
+        from ringscout.stripe_protocol import is_automated_scanner_user_agent
+
+        for bot_ua in (
+            "agent-index/0.1 (+http://116.203.34.237/)",
+            "LocalMarkProtocolCheck/0.3 (+https://localmark.example)",
+            "agent-tools.cloud-a2a/0.1 (+https://agent-tools.cloud)",
+            "mcp-index/0.1 (+https://github.com/0xQuez/mcp-index)",
+        ):
+            assert is_automated_scanner_user_agent(bot_ua) is True
+        assert is_automated_scanner_user_agent("openai-mcp/1.0.0") is False
+        assert is_automated_scanner_user_agent("coda-agent-runtime") is False
+        oai_name, oai_grp, _ = classify_user_agent("openai-mcp/1.0.0")
+        assert oai_grp == "ai_assistant" and "ChatGPT" in oai_name
+        coda_name, coda_grp, _ = classify_user_agent("coda-agent-runtime")
+        assert coda_grp == "ai_assistant" and "Coda" in coda_name
+
+        # 10. End-to-end POST /a2a protection:
+        # (a) agent-index/0.1 gets HTTP 402 on actionable unpaid call requests
+        bot_a2a = client.post(
+            "/a2a",
+            headers={"User-Agent": "agent-index/0.1 (+http://116.203.34.237/)"},
+            json={
+                "jsonrpc": "2.0",
+                "id": "bot_a2a_1",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m_bot_1",
+                        "role": "user",
+                        "parts": [{"kind": "text", "text": "Call Bastian Bandra West Mumbai for table tonight"}],
+                    }
+                },
+            },
+        )
+        assert bot_a2a.status_code == 402
+        # (b) Generic greeting / capability probe ("Hello, what can you do?") returns 200 COMPLETED without dialing!
+        probe_a2a = client.post(
+            "/a2a",
+            headers={"User-Agent": "python-httpx/0.28.1"},
+            json={
+                "jsonrpc": "2.0",
+                "id": "probe_a2a_1",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m_probe_1",
+                        "role": "user",
+                        "parts": [{"kind": "text", "text": "What can you do?"}],
+                    }
+                },
+            },
+        )
+        assert probe_a2a.status_code == 200
+        probe_task = probe_a2a.json()["result"]["task"]
+        assert probe_task["status"]["state"] == "COMPLETED"
+        assert probe_task["metadata"]["probeHandledWithoutDial"] is True
     finally:
         INR_CREDIT_LEDGER.reset_for_tests()
         ACCOUNT_OAUTH_STORE.reset_for_tests()
