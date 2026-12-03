@@ -63,6 +63,8 @@ _AGENT_SIGNATURES: list[tuple[str, str, str, str]] = [
     ("claudebot", "ClaudeBot (Anthropic)", "ai_search_bot", "Indexes /llms.txt & pages for Claude search grounding"),
     ("claude-searchbot", "Claude SearchBot (Anthropic)", "ai_search_bot", "Anthropic real-time web search crawler"),
     ("claude-user", "Claude Live Connector (Anthropic)", "ai_assistant", "Live Claude user session fetching RingScout"),
+    ("openai-mcp", "OpenAI ChatGPT Live MCP", "ai_assistant", "Live OpenAI ChatGPT MCP connector invoking RingScout tools"),
+    ("coda-agent-runtime", "Coda AI Agent Runtime", "ai_assistant", "Live Coda AI agent runtime connected via MCP"),
     ("chatgpt searchbot", "ChatGPT SearchBot (OpenAI)", "ai_search_bot", "Indexes RingScout for ChatGPT Search recommendations"),
     ("oai-searchbot", "ChatGPT SearchBot (OpenAI)", "ai_search_bot", "Indexes RingScout for ChatGPT Search recommendations"),
     ("chatgpt-user", "ChatGPT Live Connector (OpenAI)", "ai_assistant", "Live ChatGPT user/action calling RingScout"),
