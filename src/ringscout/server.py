@@ -105,6 +105,17 @@ from ringscout.inr_payments import (
     update_runtime_razorpay_config,
     verify_razorpay_callback_signature,
 )
+from ringscout.ucp_gateway import (
+    UCP_COMPAT_VERSION,
+    UCP_VERSION,
+    build_ucp_discovery_profile,
+    build_ucp_openapi_spec,
+    build_ucp_trust_record,
+    create_ucp_cart,
+    create_ucp_checkout_session,
+    get_ucp_checkout_session,
+    run_ucp_voice_verify,
+)
 from ringscout.models import (
     A2AScoutRequest,
     CallMode,
@@ -2289,6 +2300,127 @@ def create_app(synthesize_audio: bool = True, require_provenance: bool = True) -
     async def x402_discovery_catalog(request: Request) -> dict[str, Any]:
         base_url = _derive_public_base_url(request, manager.pstn_adapter)
         return build_x402_discovery_manifest(base_url, manager.pstn_adapter.is_configured())
+
+    # --- Google Universal Commerce Protocol (UCP) Offline-to-Voice Gateway ---
+
+    @app.get("/.well-known/ucp")
+    async def ucp_discovery_profile(request: Request) -> Response:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        profile = build_ucp_discovery_profile(
+            base_url,
+            live_pstn_ready=manager.pstn_adapter.is_configured(),
+            version=UCP_VERSION,
+        )
+        return Response(
+            content=json.dumps(profile, indent=2),
+            media_type="application/json",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    @app.get("/.well-known/ucp/2026-04-08")
+    async def ucp_discovery_profile_compat(request: Request) -> Response:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        profile = build_ucp_discovery_profile(
+            base_url,
+            live_pstn_ready=manager.pstn_adapter.is_configured(),
+            version=UCP_COMPAT_VERSION,
+        )
+        return Response(
+            content=json.dumps(profile, indent=2),
+            media_type="application/json",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    @app.get("/ucp/v1/openapi.json")
+    async def ucp_openapi_schema(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        return build_ucp_openapi_spec(base_url)
+
+    @app.get("/.well-known/trust-record.json")
+    @app.get("/ucp/v1/trust-record")
+    async def ucp_agent_trust_record(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        return build_ucp_trust_record(base_url, manager)
+
+    @app.post("/ucp/v1/carts")
+    async def ucp_create_cart_endpoint(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        return create_ucp_cart(base_url, body)
+
+    @app.post("/ucp/v1/checkout-sessions")
+    async def ucp_create_checkout_session_endpoint(request: Request) -> dict[str, Any]:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        return create_ucp_checkout_session(base_url, body)
+
+    @app.get("/ucp/v1/checkout-sessions/{session_id}")
+    async def ucp_get_checkout_session_endpoint(session_id: str) -> dict[str, Any]:
+        session_obj = get_ucp_checkout_session(session_id)
+        if not session_obj:
+            raise HTTPException(status_code=404, detail=f"UCP checkout session not found: {session_id}")
+        return session_obj
+
+    async def _handle_ucp_verify(request: Request, vertical: str) -> JSONResponse:
+        base_url = _derive_public_base_url(request, manager.pstn_adapter)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        public_wss_ready = bool(
+            base_url.startswith("https://")
+            and "localhost" not in base_url
+            and "127.0.0.1" not in base_url
+        )
+        owner_ok = bool(
+            _expected_admin_passcode()
+            and _check_admin_passcode_value(request.headers.get("X-RingScout-Passcode"))
+        )
+        status_code, extra_headers, resp_body = await run_ucp_voice_verify(
+            body,
+            vertical=vertical,
+            manager=manager,
+            base_url=base_url,
+            public_wss_ready=public_wss_ready,
+            payment_sig_header=(
+                request.headers.get("PAYMENT-SIGNATURE")
+                or request.headers.get("X-PAYMENT")
+            ),
+            auth_header=request.headers.get("Authorization"),
+            sandbox_header=request.headers.get("X-Sandbox-Payment"),
+            ap2_header_raw=request.headers.get("X-AP2-Mandate"),
+            owner_passcode_valid=owner_ok,
+            stripe_token_header=request.headers.get("X-Stripe-Payment-Token"),
+            client_fingerprint=_client_fingerprint(request),
+            user_agent=request.headers.get("User-Agent"),
+            github_username_header=request.headers.get("X-GitHub-Username"),
+            api_key_header=request.headers.get("X-RingScout-Key"),
+        )
+        return JSONResponse(status_code=status_code, content=resp_body, headers=extra_headers)
+
+    @app.post("/ucp/v1/catalog/verify")
+    async def ucp_catalog_verify_endpoint(request: Request) -> JSONResponse:
+        return await _handle_ucp_verify(request, vertical="shopping")
+
+    @app.post("/ucp/v1/lodging/availability")
+    async def ucp_lodging_availability_endpoint(request: Request) -> JSONResponse:
+        return await _handle_ucp_verify(request, vertical="lodging")
+
+    @app.post("/ucp/v1/food/availability")
+    async def ucp_food_availability_endpoint(request: Request) -> JSONResponse:
+        return await _handle_ucp_verify(request, vertical="food")
 
     @app.get("/api/v1/pricing")
     async def a2a_pricing_spec(request: Request) -> dict[str, Any]:
