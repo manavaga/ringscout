@@ -115,10 +115,15 @@ def normalize_endpoint_path(raw_path: str) -> str:
     if _WS_GENERIC_RE.match(path):
         return "/ws/pstn/stream/{session}"
 
+    if path.startswith("/ucp/v1/checkout-sessions/"):
+        return "/ucp/v1/checkout-sessions/{session_id}"
+
     return path
 
 
 def classify_endpoint_category(path: str) -> str:
+    if path in ("/.well-known/ucp", "/.well-known/ucp/2026-04-08", "/.well-known/trust-record.json") or path.startswith("/ucp/"):
+        return "ucp_commerce"
     if path in ("/mcp", "/mcp/", "/sse", "/messages", "/mcp/health", "/ping"):
         return "mcp_protocol"
     if path in (
